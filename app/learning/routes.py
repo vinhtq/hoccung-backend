@@ -17,11 +17,13 @@ from sqlalchemy.orm import selectinload
 
 from app.account.security import as_utc, current_profile, current_session
 from app.chat.budget import budget_day
+from app.chat.routes import conversation_out
 from app.db.models import (
     Assignment,
     AssignmentItem,
     Attempt,
     AuthSession,
+    Conversation,
     DailyUsage,
     Family,
     Item,
@@ -314,6 +316,28 @@ async def report_item(
         item.status = "reported"
         await db.commit()
     return {"ok": True}
+
+
+@router.post("/items/{item_id}/ask", status_code=201)
+async def ask_tutor(
+    item_id: str, profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    """Open a tutor chat about this question ("Hỏi gia sư"). The tutor sees the question, the
+    learner's answers and the grader's feedback; no AI turn is used until a message is sent."""
+    item = await db.get(Item, item_id)
+    if item is None or item.profile_id != profile.id:
+        raise HTTPException(404, "item_not_found")
+    skill = get_graph().get(item.skill)
+    conv = Conversation(
+        profile_id=profile.id,
+        subject=item.subject,
+        mode="tutor",
+        item_id=item.id,
+        title=f"Hỏi về: {skill.name if skill else item.skill}"[:120],
+    )
+    db.add(conv)
+    await db.commit()
+    return conversation_out(conv)
 
 
 # ---------------------------------------------------------------- homework

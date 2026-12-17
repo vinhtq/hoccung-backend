@@ -8,7 +8,7 @@ from app.llm.base import LLMError, ModelSpec, Provider, StepDone, TextDelta, Too
 from app.orchestrator.tools import TOOL_LABELS, TOOLS, call_tool
 
 SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
-CACHE_KEY = "hoccung-tutor-v1"
+CACHE_KEY = "hoccung-tutor-v2"
 HISTORY_ITEMS = 12  # the last 6 exchanges are sent verbatim
 
 SAVER_NOTE = (
@@ -25,12 +25,16 @@ class TurnResult:
     model: str = ""
 
 
-def build_input(profile_block: str, history: list[dict], user_text: str, saver: bool) -> list[dict]:
+def build_input(
+    profile_block: str, history: list[dict], user_text: str, saver: bool, note: str | None = None
+) -> list[dict]:
     # Stable prefix first (instructions + tools live outside `input`), then the per-learner block.
     items: list[dict] = [{"role": "developer", "content": f"LEARNER PROFILE\n{profile_block}"}]
     items += history[-HISTORY_ITEMS:]
     if saver:
         items.append({"role": "developer", "content": SAVER_NOTE})
+    if note:
+        items.append({"role": "developer", "content": note})
     items.append({"role": "user", "content": user_text})
     return items
 
@@ -45,13 +49,14 @@ async def run_turn(
     saver: bool,
     max_tool_rounds: int,
     result: TurnResult,
+    note: str | None = None,
 ) -> AsyncIterator[dict]:
     """Yield UI events; fill `result` as it goes so the caller can persist it afterwards.
 
     Events: {"type": "delta", "text"} · {"type": "tool", "name", "label", "status", "output"?}
     """
     result.model = model.id
-    input_items = build_input(profile_block, history, user_text, saver)
+    input_items = build_input(profile_block, history, user_text, saver, note)
     previous_id: str | None = None
     outputs: list[ToolOutput] | None = None
 

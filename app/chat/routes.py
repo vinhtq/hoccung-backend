@@ -14,8 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.account.security import current_profile, current_session
 from app.chat.budget import get_budget, record_turn
 from app.config import get_settings
-from app.db.models import AuthSession, Conversation, Message, Profile
+from app.db.models import AuthSession, Conversation, Item, Message, Profile
 from app.db.session import get_db, sessionmaker
+from app.learning.tutor_context import linked_item_lines, weak_skill_lines
 from app.llm.base import LLMError
 from app.llm.routing import choose_model, get_provider
 from app.orchestrator.tutor import TurnResult, run_turn
@@ -52,6 +53,7 @@ def conversation_out(c: Conversation) -> dict:
         "id": c.id,
         "subject": c.subject,
         "mode": c.mode,
+        "item_id": c.item_id,
         "title": c.title,
         "created_at": c.created_at.isoformat(),
         "updated_at": c.updated_at.isoformat(),
@@ -174,7 +176,12 @@ async def send_message(
 
     age = datetime.now(UTC).year - profile.birth_year
     model = choose_model(subject=conv.subject, text=body.text, tier=tier, age=age)
-    block = profile_block(profile, conv.subject, conv.mode)
+    extra = await weak_skill_lines(db, profile.id) if conv.subject == "math" else []
+    if conv.item_id:
+        item = await db.get(Item, conv.item_id)
+        if item is not None:
+            extra += await linked_item_lines(db, item, profile.id)
+    block = "\n".join([profile_block(profile, conv.subject, conv.mode), *extra])
     profile_id, conv_id = profile.id, conv.id
 
     async def events():

@@ -44,6 +44,7 @@ The container runs `alembic upgrade head`, then uvicorn on 127.0.0.1:8000. `../h
 | `app/llm/` | Provider interface, OpenAI and fake providers, model routing |
 | `app/sci/` | Safe SymPy parsing, run in a process pool with a 5 s limit |
 | `app/learning/` | Maths practice (plan §4.5–4.6): `generators.py` (one per skill, SymPy computes every key and each question is self-checked), `grading.py` (numbers, expressions with required form, solution sets, pairs, inequalities, first wrong step), `mastery.py` (BKT + FSRS review), `select.py` (60% weak / 30% current / 10% review), `routes.py` |
+| `app/evals/` | Maths accuracy eval (see below) |
 | `app/admin/` | Overview, reported answers, question review queue (admin only) |
 
 ## Learning API
@@ -53,6 +54,7 @@ The container runs `alembic upgrade head`, then uvicorn on 127.0.0.1:8000. `../h
 | `GET /v1/learning/skills` | The maths skill graph (grades 1–12) |
 | `POST /v1/practice/next` `{skill?}` | A new question; without `skill` the learner model picks |
 | `POST /v1/items/{id}/attempts` `{answer, steps?, time_ms?}` | Grade an answer. Unreadable answers return `status: invalid` and don't count. Only the first try moves mastery. Practice shows the answer after 3 wrong tries; homework only once solved |
+| `POST /v1/items/{id}/ask` | Open a tutor chat about this question. The tutor sees the question, the learner's answers and the grader's feedback; it only gets the answer key once the learner has seen it |
 | `POST /v1/items/{id}/report` | "This question is wrong": hidden until an admin checks it |
 | `POST/GET /v1/homework`, `GET /v1/homework/{id}` | Homework sets for the active learner |
 | `GET /v1/learning/progress` | Skill map with levels and next steps |
@@ -60,6 +62,16 @@ The container runs `alembic upgrade head`, then uvicorn on 127.0.0.1:8000. `../h
 
 Practice uses no AI turns, so it stays open when the day's turns run out. An expired trial or a paused plan blocks new questions and answers (402 `plan_inactive`); progress and reports stay readable.
 
+## Maths eval
+
+Phase 1 target: ≥ 98% on 300 questions (plan §8). The set is frozen in `hoccung-content/evals/math-300.jsonl` (built from the generators, so every key comes from SymPy). The runner asks the real tutor (same prompt, tools, model routing) to solve each question and end with `ĐÁP ÁN: …`, then grades that answer with the practice grader. It measures solving accuracy, not teaching quality.
+
+```bash
+uv run python -m app.evals.math_eval run --set ../hoccung-content/evals/math-300.jsonl --limit 20 --confirm-cost
+```
+
+`--model routed|strong|cheap` (default `routed`, as in production). Results and a summary go to `eval-results/<time>/`; the exit code is 0 only when the target is met. With the OpenAI provider a run costs money, so it needs `--confirm-cost`.
+
 ## Not built yet
 
-Real email sending, Google login, parent PIN, one device per profile, payments and top-up packs, the other five subjects' packs, source library (RAG), parent safety alerts, Langfuse tracing, the maths eval set, LLM-written question templates, homework reminders, and letting the tutor chat see the learner's homework (to guide rather than answer).
+Real email sending, Google login, parent PIN, one device per profile, payments and top-up packs, the other five subjects' packs, source library (RAG), parent safety alerts, Langfuse tracing, LLM-written question templates, and homework reminders.
