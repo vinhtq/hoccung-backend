@@ -114,6 +114,9 @@ def mastery_out(code: str, m: Mastery | None) -> dict:
         "p_known": round(m.p_known, 3) if m else None,
         "level": lv,
         "level_name": mm.LEVEL_NAMES[lv],
+        "attempts": m.attempts if m else 0,
+        "correct": m.correct if m else 0,
+        "due_at": as_utc(m.due_at).isoformat() if m and m.due_at else None,
     }
 
 
@@ -322,7 +325,7 @@ async def report_item(
 async def ask_tutor(
     item_id: str, profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
 ) -> dict:
-    """Open a tutor chat about this question ("Hỏi gia sư"). The tutor sees the question, the
+    """Open a tutor chat about this question ("Hỏi Học cùng"). The tutor sees the question, the
     learner's answers and the grader's feedback; no AI turn is used until a message is sent."""
     item = await db.get(Item, item_id)
     if item is None or item.profile_id != profile.id:
@@ -469,15 +472,7 @@ def _progress(rows: dict[str, Mastery], grade: int) -> dict:
         m = rows.get(s.code)
         lv = mm.level(m)
         counts[lv] += 1
-        skills.append(
-            s.as_dict()
-            | mastery_out(s.code, m)
-            | {
-                "attempts": m.attempts if m else 0,
-                "correct": m.correct if m else 0,
-                "due_at": as_utc(m.due_at).isoformat() if m and m.due_at else None,
-            }
-        )
+        skills.append(s.as_dict() | mastery_out(s.code, m))
     p = pools(graph, rows, grade)
     next_steps = [
         {"skill": s.code, "name": s.name, "reason": reason}

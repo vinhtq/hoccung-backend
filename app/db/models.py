@@ -105,7 +105,7 @@ class Conversation(Base):
     subject: Mapped[str] = mapped_column(String(16))
     # friend | tutor
     mode: Mapped[str] = mapped_column(String(8), default="tutor")
-    # Set when the learner opened the chat from a practice or homework question ("Hỏi gia sư").
+    # Set when the learner opened the chat from a practice or homework question ("Hỏi Học cùng").
     item_id: Mapped[str | None] = mapped_column(ForeignKey("items.id"))
     title: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
