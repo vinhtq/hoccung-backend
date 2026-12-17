@@ -1,0 +1,39 @@
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.account.routes import router as account_router
+from app.admin.routes import router as admin_router
+from app.chat.routes import router as chat_router
+from app.config import get_settings
+from app.db.models import Base
+from app.db.session import get_engine
+from app.learning.routes import router as learning_router
+from app.learning.skills import get_graph
+from app.sci import runner
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    get_graph()  # fail fast on a broken skill graph or a missing generator
+    if get_settings().env != "prod":
+        # Development and tests create tables directly; production runs `alembic upgrade head`.
+        async with get_engine().begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    yield
+    runner.shutdown()
+
+
+app = FastAPI(title="Học cùng API", version="0.1.0", lifespan=lifespan)
+app.include_router(account_router)
+app.include_router(chat_router)
+app.include_router(learning_router)
+app.include_router(admin_router)
+
+
+@app.get("/healthz")
+async def healthz() -> dict:
+    return {"ok": True}

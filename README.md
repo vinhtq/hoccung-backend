@@ -1,0 +1,65 @@
+# Học cùng — backend
+
+FastAPI API for hoccung.com: magic-link login, family and learner profiles, the AI tutor chat (OpenAI Responses API, streamed over SSE), SymPy checks for maths, the daily AI-turn budget, and maths practice: generated questions graded by SymPy, homework, mastery and the parent report.
+
+## Run locally
+
+Requires Python 3.12, [uv](https://docs.astral.sh/uv/), and a checkout of `hoccung-content` next to this repo (`../hoccung-content`; or set `HOCCUNG_CONTENT_DIR`). The app refuses to start if a skill there has no generator here.
+
+```bash
+uv sync
+cp .env.example .env          # edit as needed
+uv run uvicorn app.main:app --reload --port 8000
+```
+
+- In `dev` the tables are created on start (SQLite file `hoccung-dev.db`), and `POST /v1/auth/magic-link` returns `dev_link` so you can log in without an email sender.
+- `HOCCUNG_LLM_PROVIDER=fake` gives canned replies with no API key. Set `HOCCUNG_LLM_PROVIDER=openai` and `HOCCUNG_OPENAI_API_KEY` in `.env` to use the real tutor.
+- Add your email to `HOCCUNG_ADMIN_EMAILS` (JSON list) to get `/admin`.
+
+## Tests and lint
+
+```bash
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+Tests use the fake provider and a temporary SQLite database.
+
+## Production
+
+```bash
+POSTGRES_PASSWORD=... docker compose up -d --build
+```
+
+The container runs `alembic upgrade head`, then uvicorn on 127.0.0.1:8000. `../hoccung-content` is mounted read-only at `/content` (override with `CONTENT_DIR`). New migration: `uv run alembic revision --autogenerate -m "..."`.
+
+## Layout
+
+| Path | What it does |
+|---|---|
+| `app/config.py` | All settings (env prefix `HOCCUNG_`): models, prices, daily limits (100 full + 200 saver turns, trial 20), reset hour 06:00 VN |
+| `app/account/` | Magic link, sessions (httpOnly cookie `hc_session`), profiles |
+| `app/chat/` | Conversations, SSE message stream, budget |
+| `app/orchestrator/` | System prompt, tools (`sympy_tool`, `safety_flag`), the tool loop |
+| `app/llm/` | Provider interface, OpenAI and fake providers, model routing |
+| `app/sci/` | Safe SymPy parsing, run in a process pool with a 5 s limit |
+| `app/learning/` | Maths practice (plan §4.5–4.6): `generators.py` (one per skill, SymPy computes every key and each question is self-checked), `grading.py` (numbers, expressions with required form, solution sets, pairs, inequalities, first wrong step), `mastery.py` (BKT + FSRS review), `select.py` (60% weak / 30% current / 10% review), `routes.py` |
+| `app/admin/` | Overview, reported answers, question review queue (admin only) |
+
+## Learning API
+
+| Route | What it does |
+|---|---|
+| `GET /v1/learning/skills` | The maths skill graph (grades 1–12) |
+| `POST /v1/practice/next` `{skill?}` | A new question; without `skill` the learner model picks |
+| `POST /v1/items/{id}/attempts` `{answer, steps?, time_ms?}` | Grade an answer. Unreadable answers return `status: invalid` and don't count. Only the first try moves mastery. Practice shows the answer after 3 wrong tries; homework only once solved |
+| `POST /v1/items/{id}/report` | "This question is wrong": hidden until an admin checks it |
+| `POST/GET /v1/homework`, `GET /v1/homework/{id}` | Homework sets for the active learner |
+| `GET /v1/learning/progress` | Skill map with levels and next steps |
+| `GET /v1/parent/profiles/{id}/progress`, `…/report?days=7`, `POST …/homework` | Parent area (no learner active on the device) |
+
+Practice uses no AI turns, so it stays open when the day's turns run out. An expired trial or a paused plan blocks new questions and answers (402 `plan_inactive`); progress and reports stay readable.
+
+## Not built yet
+
+Real email sending, Google login, parent PIN, one device per profile, payments and top-up packs, the other five subjects' packs, source library (RAG), parent safety alerts, Langfuse tracing, the maths eval set, LLM-written question templates, homework reminders, and letting the tutor chat see the learner's homework (to guide rather than answer).

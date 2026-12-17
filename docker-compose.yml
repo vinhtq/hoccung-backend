@@ -1,0 +1,35 @@
+# Postgres + the API. The web app (hoccung-frontend) proxies /api/v1 to this API.
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: hoccung
+      POSTGRES_USER: hoccung
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hoccung"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      HOCCUNG_ENV: prod
+      HOCCUNG_DATABASE_URL: postgresql+asyncpg://hoccung:${POSTGRES_PASSWORD}@db:5432/hoccung
+      HOCCUNG_CONTENT_DIR: /content
+    volumes:
+      # The hoccung-content checkout (skill graphs). Override CONTENT_DIR if it lives elsewhere.
+      - ${CONTENT_DIR:-../hoccung-content}:/content:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+volumes:
+  pgdata:

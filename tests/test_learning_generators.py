@@ -1,0 +1,87 @@
+import pytest
+
+from app.db.models import Mastery
+from app.learning.generators import GENERATORS, generate
+from app.learning.select import homework_picks, learner_grade, pools
+from app.learning.skills import Skill, SkillGraph, get_graph
+
+GRAPH = get_graph()
+
+
+def test_every_skill_has_a_generator_and_the_graph_is_valid():
+    assert {s.code for s in GRAPH.skills} == set(GENERATORS)
+    assert {s.grade for s in GRAPH.skills} == set(range(1, 13))
+
+
+def test_graph_rejects_cycles_and_unknown_prerequisites():
+    a = Skill("m1.add_sub_10", "math", 1, "a", ("m1.compare_100",), 0)
+    b = Skill("m1.compare_100", "math", 1, "b", ("m1.add_sub_10",), 1)
+    with pytest.raises(ValueError, match="cycle"):
+        SkillGraph("math", [a, b])
+    with pytest.raises(ValueError, match="unknown prerequisites"):
+        SkillGraph("math", [Skill("m1.add_sub_10", "math", 1, "a", ("nope",), 0)])
+
+
+@pytest.mark.parametrize("code", sorted(GENERATORS))
+def test_generator_makes_valid_questions(code):
+    """generate() only returns a question whose key passes the grader; it raises otherwise."""
+    for difficulty in (1, 2, 3):
+        for seed in range(8):
+            item = generate(code, difficulty, seed)
+            assert item["prompt"] and item["answer"]["display"] is not None
+
+
+def test_same_seed_same_question():
+    assert generate("m9.quadratic_equation", 3, 42) == generate("m9.quadratic_equation", 3, 42)
+    assert generate("m9.quadratic_equation", 3, 42) != generate("m9.quadratic_equation", 3, 43)
+
+
+def _m(skill, p, attempts=3):
+    return Mastery(profile_id="p", skill=skill, p_known=p, attempts=attempts, correct=0)
+
+
+def test_learner_grade_from_age_when_unknown():
+    assert learner_grade(8, 2000) == 8
+    assert 1 <= learner_grade(None, 2019) <= 3
+
+
+def test_weak_skill_brings_its_weak_prerequisite():
+    rows = {"m9.quadratic_equation": _m("m9.quadratic_equation", 0.1), "m8.factor": _m("m8.factor", 0.2)}
+    weak = pools(GRAPH, rows, 9)["weak"]
+    assert [s.code for s in weak][:2] == ["m8.factor", "m9.quadratic_equation"]
+
+
+def test_new_learner_gets_current_grade_topics():
+    picks = homework_picks(GRAPH, {}, 7, 10)
+    assert len(picks) == 10
+    assert all(p.reason == "current" for p in picks)
+    assert all(p.skill.grade <= 7 for p in picks)
+    assert any(p.skill.grade == 7 for p in picks)
+
+
+def test_homework_mix_with_weak_and_due_skills():
+    from datetime import UTC, datetime, timedelta
+
+    rows = {
+        "m7.poly_mul": _m("m7.poly_mul", 0.15),
+        "m7.proportion": _m("m7.proportion", 0.2),
+        "m6.powers": _m("m6.powers", 0.9),
+    }
+    rows["m6.powers"].due_at = datetime.now(UTC) - timedelta(days=1)
+    picks = homework_picks(GRAPH, rows, 7, 10)
+    reasons = [p.reason for p in picks]
+    assert reasons.count("weak") == 4  # two weak skills, at most two questions each
+    assert reasons.count("review") == 1
+    assert reasons.count("current") == 5
+
+
+def test_focus_topic_dominates():
+    focus = GRAPH.get("m8.factor")
+    picks = homework_picks(GRAPH, {}, 8, 10, focus=focus)
+    assert sum(p.skill == focus for p in picks) >= 7
+
+
+def test_strong_skills_leave_the_current_pool():
+    rows = {s.code: _m(s.code, 0.95) for s in GRAPH.skills if s.grade <= 3}
+    current = pools(GRAPH, rows, 3)["current"]
+    assert current and all(s.grade == 4 for s in current)

@@ -1,0 +1,485 @@
+"""Checks a learner's answer against an item's key with SymPy (plan §4.5). Never calls the LLM.
+
+Answers are untrusted text from a math keyboard or a physical keyboard, so this module runs in
+the science worker process with a timeout (app.sci.runner.run_grade). It accepts the ways
+Vietnamese learners write maths: decimal comma (2,5), ":" for division, √, π, ≥, "x = 2; x = -3",
+"vô nghiệm", "x < 1 hoặc x > 2".
+
+Kinds and their keys (item.answer):
+- number      {"value": "3/4", "form"?: "lowest", "tol"?: 0.006}
+- expression  {"value": "x**2 - 1", "variable": "x", "form": any|expanded|factored|simplified|
+               radical_simplified|antiderivative, "integrand"?: "..."}
+- set         {"values": ["2", "-3"], "variable": "x"}  (an empty list means no solution)
+- pair        {"values": ["2", "-1"], "variables": ["x", "y"]}
+- inequality  {"problem": "3*x - 5 > 2*x + 1", "variable": "x"}
+- choice      {"index": 1}, with item.data["choices"]
+"""
+
+import math
+import re
+
+import sympy as sp
+
+from app.sci import math as sci_math
+
+
+class Unreadable(ValueError):
+    """The answer could not be read. It does not count as a try."""
+
+
+ANSWER_FORMAT = {
+    "number": "Viết một số, ví dụ 12, -3, 3/4 hoặc 2,5.",
+    "expression": "Viết một biểu thức, ví dụ 2x^2 - 3x + 1.",
+    "set": "Viết các nghiệm cách nhau bởi dấu ; (ví dụ: x "
+    "= 2; x = -3). Nếu không có nghiệm, viết: vô nghiệm.",
+    "pair": "Viết dạng (x; y), ví dụ (2; -1).",
+    "inequality": "Viết dạng x > 3 hoặc 1 < x < 3; nối hai khoảng bằng chữ «hoặc».",
+    "choice": "Chọn một đáp án.",
+}
+
+FORM_HINT = {
+    "lowest": "Giá trị đúng rồi, nhưng cần viết phân số tối giản.",
+    "expanded": "Giá trị đúng rồi, nhưng cần khai triển và thu gọn.",
+    "factored": "Giá trị đúng rồi, nhưng cần phân tích hết thành nhân tử.",
+    "simplified": "Giá trị đúng rồi, nhưng phân thức chưa rút gọn hết.",
+    "radical_simplified": "Giá trị đúng rồi, nhưng cần đưa thừa số ra ngoài dấu căn và thu gọn.",
+}
+
+_SUBS = [
+    ("−", "-"),
+    ("–", "-"),
+    ("—", "-"),
+    ("×", "*"),
+    ("·", "*"),
+    ("⋅", "*"),
+    ("÷", "/"),
+    ("²", "^2"),
+    ("³", "^3"),
+    ("π", "pi"),
+    ("≥", ">="),
+    ("≤", "<="),
+    ("≠", "!="),
+    ("∞", "oo"),
+    ("√", "sqrt"),
+    (" ", " "),
+    ("{,}", ","),
+]
+_SUBSCRIPTS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+_NO_SOLUTION = {
+    "vô nghiệm",
+    "vo nghiem",
+    "vn",
+    "∅",
+    "{}",
+    "không có nghiệm",
+    "khong co nghiem",
+    "phương trình vô nghiệm",
+    "bất phương trình vô nghiệm",
+    "no solution",
+    "none",
+    "s = ∅",
+    "s = {}",
+}
+_ALL_REALS = {"mọi x", "moi x", "r", "ℝ", "x ∈ r", "x thuộc r", "mọi số thực", "với mọi x", "all x"}
+_ARROWS = re.compile(r"^\s*(<=>|=>|⇔|⇒|→|->|=)\s*")
+_SPLIT_WORDS = r"\bhoặc\b|\bhoac\b|\bor\b|\bvà\b|\bva\b|\band\b"
+_REL = r"(<=|>=|!=|<|>)"
+
+
+# ---------------------------------------------------------------- reading answers
+
+
+def normalize(text: str) -> str:
+    if not isinstance(text, str):
+        raise Unreadable("not text")
+    t = text.translate(_SUBSCRIPTS)
+    for a, b in _SUBS:
+        t = t.replace(a, b)
+    t = re.sub(r"\|([^|]+)\|", r"(Abs(\1))", t)  # "ln|x|" → "ln(Abs(x))"
+    t = re.sub(r"sqrt\s*(\d+(?:[.,]\d+)?)", r"sqrt(\1)", t)
+    t = re.sub(r"sqrt\s+([a-z])\b", r"sqrt(\1)", t)
+    t = re.sub(r"(?<!\w)e(?!\w)", "E", t)  # Euler's number
+    return " ".join(t.split())
+
+
+def _decimal_comma(t: str) -> str:
+    return re.sub(r"(?<=\d),(?=\d)", ".", t)
+
+
+def _rationalize(e: sp.Basic) -> sp.Basic:
+    floats = e.atoms(sp.Float)
+    return e.xreplace({f: sp.Rational(str(f)) for f in floats}) if floats else e
+
+
+def parse_value(t: str) -> sp.Basic:
+    t = t.strip()
+    if not t:
+        raise Unreadable("empty")
+    try:
+        e = sci_math.parse(t)
+    except Exception as e:  # MathInputError, SympifyError, SyntaxError, TypeError, …
+        raise Unreadable(str(e)) from e
+    if isinstance(e, bool):
+        raise Unreadable("not an expression")
+    return _rationalize(e)
+
+
+def _expr(t: str) -> sp.Expr:
+    e = parse_value(t)
+    if not isinstance(e, sp.Expr):
+        raise Unreadable("expected an expression, got an equation")
+    return e
+
+
+def key_value(text: str) -> sp.Expr:
+    """Keys are written by our generators, so they always parse."""
+    return _rationalize(sci_math.parse(text))
+
+
+def equal(a: sp.Basic, b: sp.Basic) -> bool:
+    d = a - b
+    if d == 0:
+        return True
+    try:
+        if sp.simplify(d) == 0:
+            return True
+    except Exception:
+        pass
+    # Numeric fallback for identities simplify can't close (nested radicals, trig values).
+    free = sorted(d.free_symbols, key=str)
+    points = [{}] if not free else [dict.fromkeys(free, v) for v in (0.37, 1.91, -2.29)]
+    try:
+        for p in points:
+            v = complex(sp.N(d.subs(p), 30))
+            if not math.isfinite(abs(v)) or abs(v) > 1e-9:
+                return False
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _split(t: str) -> list[str]:
+    if re.search(rf";|{_SPLIT_WORDS}", t, flags=re.IGNORECASE):
+        parts = re.split(rf";|{_SPLIT_WORDS}", t, flags=re.IGNORECASE)
+    elif re.search(r",\s", t) or t.count("=") > 1:
+        parts = t.split(",")
+    else:
+        parts = [t]
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _strip_name(p: str) -> str:
+    """'x1 = 2' → '2', "f'(x) = 3x" → '3x'."""
+    return re.sub(r"^[A-Za-z]\w*'*\s*(\(\s*[a-z]\s*\))?\s*=\s*", "", p.strip())
+
+
+# ---------------------------------------------------------------- the graders
+
+
+def _result(correct: bool, feedback: str, reason: str, score: float | None = None) -> dict:
+    return {
+        "correct": correct,
+        "score": score if score is not None else (1.0 if correct else 0.0),
+        "feedback": feedback,
+        "reason": reason,
+    }
+
+
+OK = "Chính xác!"
+WRONG = "Chưa đúng rồi."
+
+
+def _is_lowest(t: str, key: sp.Expr) -> bool:
+    s = t.replace(" ", "")
+    if key.is_Integer:
+        return re.fullmatch(r"-?\d+", s) is not None
+    m = re.fullmatch(r"-?\(?-?(\d+)\)?/\(?-?(\d+)\)?", s)
+    return m is not None and int(m[2]) > 1 and math.gcd(int(m[1]), int(m[2])) == 1
+
+
+def _grade_number(answer: dict, data: dict, response: str) -> dict:
+    key = key_value(answer["value"])
+    t = _strip_name(normalize(response))
+    t = t.rstrip("%").strip().replace(":", "/")
+    if key.is_Integer and re.fullmatch(r"-?\d{1,3}(\.\d{3})+", t):
+        t = t.replace(".", "")  # 12.345 written with a thousands dot
+    t = re.sub(r"(?<=\d)\s(?=\d{3}(?!\d))", "", t)  # 12 345
+    v = _expr(_decimal_comma(t))
+    if v.free_symbols:
+        raise Unreadable("the answer should be a number")
+    if equal(v, key):
+        if answer.get("form") == "lowest" and not _is_lowest(t, key):
+            return _result(False, FORM_HINT["lowest"], "form", 0.5)
+        m = re.fullmatch(r"-?(\d+)/(\d+)", t.replace(" ", ""))
+        if m and math.gcd(int(m[1]), int(m[2])) > 1:
+            return _result(True, OK + " Nhớ rút gọn phân số nhé.", "ok")
+        return _result(True, OK, "ok")
+    tol = answer.get("tol")
+    if tol is not None and abs(float(sp.N(v - key))) <= tol:
+        return _result(True, OK, "ok")
+    return _result(False, WRONG, "wrong")
+
+
+def _factored(e: sp.Expr) -> bool:
+    if isinstance(e, sp.Add):
+        return False
+    for f in sp.Mul.make_args(e):
+        base = f.base if isinstance(f, sp.Pow) else f
+        if not base.free_symbols:
+            continue
+        factors = sp.factor_list(base)[1]
+        if len(factors) > 1 or any(m > 1 for _, m in factors):
+            return False
+    return True
+
+
+def _radical_simplified(t: str, key: sp.Expr) -> bool:
+    radicands = re.findall(r"sqrt\((\d+)\)", t)
+    if any(any(m > 1 for m in sp.factorint(int(n)).values()) for n in radicands):
+        return False
+    if re.search(r"/\s*\(?[^)]*sqrt", t):
+        return False  # a root left in the denominator
+    return t.count("sqrt") <= str(key).count("sqrt")
+
+
+def _grade_expression(answer: dict, data: dict, response: str) -> dict:
+    form = answer.get("form", "any")
+    t = _decimal_comma(_strip_name(normalize(response)))
+    v = _expr(t)
+    if form == "antiderivative":
+        var = sp.Symbol(answer["variable"])
+        f = key_value(answer["integrand"])
+        # The domain is given in the question (x > 0), so |x| = x there.
+        v = v.replace(sp.Abs, lambda arg: arg)
+        if equal(sp.diff(v, var), f):
+            return _result(True, OK, "ok")
+        return _result(False, WRONG + " Thử lấy đạo hàm kết quả của bạn để kiểm tra.", "wrong")
+    key = key_value(answer["value"])
+    if not equal(v, key):
+        return _result(False, WRONG, "wrong")
+    ok = {
+        "any": True,
+        "expanded": v == sp.expand(v),
+        "factored": _factored(v),
+        "simplified": sp.gcd(*sp.fraction(sp.together(v))).free_symbols == set(),
+        "radical_simplified": _radical_simplified(t, key),
+    }.get(form, True)
+    if not ok:
+        return _result(False, FORM_HINT[form], "form", 0.5)
+    return _result(True, OK, "ok")
+
+
+def _parse_set(response: str) -> list[sp.Expr]:
+    t = normalize(response)
+    if t.lower().strip(" .") in _NO_SOLUTION:
+        return []
+    t = re.sub(r"^S\s*=\s*", "", t).strip().strip("{}").strip()
+    if not t or t.lower() in _NO_SOLUTION:
+        return []
+    values = []
+    for p in _split(t):
+        v = _expr(_decimal_comma(_strip_name(p)))
+        if v.free_symbols:
+            raise Unreadable("each solution should be a number")
+        values.append(v)
+    return values
+
+
+def _match(learner: list, key: list) -> tuple[list, list]:
+    """Returns (missing key values, extra learner values)."""
+    missing = [k for k in key if not any(equal(v, k) for v in learner)]
+    extra = [v for v in learner if not any(equal(v, k) for k in key)]
+    return missing, extra
+
+
+def _grade_set(answer: dict, data: dict, response: str) -> dict:
+    key = [key_value(v) for v in answer["values"]]
+    learner = _parse_set(response)
+    missing, extra = _match(learner, key)
+    if not missing and not extra:
+        return _result(True, OK, "ok")
+    if extra:
+        return _result(False, WRONG + " Có giá trị không phải là nghiệm.", "extra")
+    if not learner:
+        return _result(False, WRONG + " Phương trình có nghiệm đấy, thử lại nhé.", "missing")
+    return _result(False, "Đúng một phần: còn thiếu nghiệm.", "missing", 0.5)
+
+
+def _parse_pair(response: str, names: list[str]) -> list[sp.Expr]:
+    t = normalize(response)
+    t = re.sub(r"^[A-Z]\s*(?=\()", "", t).strip()  # "I(2; -5)"
+    t = t.strip("()").strip()
+    parts = _split(t)
+    if len(parts) == 1 and t.count(",") == 1:
+        parts = [p.strip() for p in t.split(",")]
+    if len(parts) != len(names):
+        raise Unreadable(f"expected {len(names)} values")
+    named: dict[str, str] = {}
+    plain: list[str] = []
+    for p in parts:
+        m = re.fullmatch(r"([A-Za-z]\w*)\s*=\s*(.+)", p)
+        if m:
+            named[m[1]] = m[2]
+        else:
+            plain.append(p)
+    if named and not plain and set(named) == set(names):
+        ordered = [named[n] for n in names]
+    elif not named:
+        ordered = plain
+    else:
+        raise Unreadable("mixed or unknown names")
+    values = [_expr(_decimal_comma(p)) for p in ordered]
+    if any(v.free_symbols for v in values):
+        raise Unreadable("values should be numbers")
+    return values
+
+
+def _grade_pair(answer: dict, data: dict, response: str) -> dict:
+    key = [key_value(v) for v in answer["values"]]
+    learner = _parse_pair(response, answer["variables"])
+    if all(equal(a, b) for a, b in zip(learner, key, strict=True)):
+        return _result(True, OK, "ok")
+    if sum(equal(a, b) for a, b in zip(learner, key, strict=True)) == len(key) - 1:
+        return _result(False, "Đúng một phần: còn một giá trị chưa đúng.", "partial", 0.5)
+    return _result(False, WRONG, "wrong")
+
+
+def _atom_set(atom: str, var: sp.Symbol) -> sp.Set:
+    atom = atom.strip()
+    m = re.fullmatch(rf"(.+?){_REL}(.+?){_REL}(.+)", atom)  # chained: 1 < x <= 3
+    if m:
+        return _atom_set(m[1] + m[2] + m[3], var) & _atom_set(m[3] + m[4] + m[5], var)
+    m = re.fullmatch(rf"(.+?){_REL}(.+)", atom)
+    if not m:
+        raise Unreadable("expected <, >, ≤, ≥ or ≠")
+    left, op, right = _expr(m[1]), m[2], _expr(m[3])
+    if op == "!=":
+        return sp.S.Reals - sp.solveset(sp.Eq(left, right), var, sp.S.Reals)
+    rel = {"<": sp.Lt, "<=": sp.Le, ">": sp.Gt, ">=": sp.Ge}[op]
+    result = sp.solveset(rel(left, right), var, sp.S.Reals)
+    if isinstance(result, sp.ConditionSet):
+        raise Unreadable("could not solve")
+    return result
+
+
+def solution_set(text: str, var: sp.Symbol) -> sp.Set:
+    t = normalize(text)
+    low = t.lower().strip(" .")
+    if low in _NO_SOLUTION:
+        return sp.S.EmptySet
+    if low in _ALL_REALS:
+        return sp.S.Reals
+    t = _decimal_comma(t)
+    union: sp.Set = sp.S.EmptySet
+    for disjunct in re.split(r"\bhoặc\b|\bhoac\b|\bor\b", t, flags=re.IGNORECASE):
+        inter: sp.Set = sp.S.Reals
+        for atom in re.split(r"\bvà\b|\bva\b|\band\b", disjunct, flags=re.IGNORECASE):
+            inter = inter & _atom_set(atom, var)
+        union = union | inter
+    return union
+
+
+def _grade_inequality(answer: dict, data: dict, response: str) -> dict:
+    var = sp.Symbol(answer.get("variable", "x"))
+    key = solution_set(answer["problem"], var)
+    learner = solution_set(response, var)
+    if learner == key or sp.simplify(learner.symmetric_difference(key)) == sp.S.EmptySet:
+        return _result(True, OK, "ok")
+    return _result(False, WRONG, "wrong")
+
+
+def _grade_choice(answer: dict, data: dict, response: str) -> dict:
+    choices = data.get("choices", [])
+    t = response.strip()
+    if re.fullmatch(r"\d+", t):
+        index = int(t)
+    elif re.fullmatch(r"[A-Da-d]", t):
+        index = ord(t.upper()) - ord("A")
+    elif t in choices:
+        index = choices.index(t)
+    else:
+        raise Unreadable("unknown choice")
+    if not 0 <= index < len(choices):
+        raise Unreadable("unknown choice")
+    return _result(index == answer["index"], OK if index == answer["index"] else WRONG, "ok")
+
+
+_GRADERS = {
+    "number": _grade_number,
+    "expression": _grade_expression,
+    "set": _grade_set,
+    "pair": _grade_pair,
+    "inequality": _grade_inequality,
+    "choice": _grade_choice,
+}
+
+
+# ---------------------------------------------------------------- finding the wrong step
+
+
+def _equation_values(text: str, var: sp.Symbol) -> list[sp.Expr] | None:
+    """A step of an equation solution, as its solution set (None if it can't be judged)."""
+    t = _decimal_comma(normalize(text))
+    if re.search(rf";|{_SPLIT_WORDS}", t, flags=re.IGNORECASE) or t.lower().strip(" .") in _NO_SOLUTION:
+        return _parse_set(text)
+    e = parse_value(t)
+    if not isinstance(e, sp.Equality):
+        return None
+    s = sp.solveset(e, var, sp.S.Reals)
+    return list(s) if isinstance(s, sp.FiniteSet) or s == sp.S.EmptySet else None
+
+
+def first_wrong_step(kind: str, answer: dict, steps: list[str]) -> int | None:
+    """1-based index of the first step that is not equivalent to the problem, or None.
+
+    Each step of a correct solution keeps the same solutions (equations, inequalities) or the
+    same value (calculations), so the first step that changes it is where the mistake is.
+    """
+    form = answer.get("form")
+    for i, raw in enumerate(steps[:20], start=1):
+        step = _ARROWS.sub("", raw).strip()
+        if not step:
+            continue
+        try:
+            if kind == "set":
+                var = sp.Symbol(answer.get("variable", "x"))
+                values = _equation_values(step, var)
+                if values is None:
+                    continue
+                missing, extra = _match(values, [key_value(v) for v in answer["values"]])
+                if missing or extra:
+                    return i
+            elif kind == "inequality":
+                var = sp.Symbol(answer.get("variable", "x"))
+                if solution_set(step, var) != solution_set(answer["problem"], var):
+                    return i
+            elif kind == "number" or (kind == "expression" and form != "antiderivative"):
+                v = _expr(_decimal_comma(_strip_name(normalize(step))))
+                if not equal(v, key_value(answer["value"])):
+                    return i
+            else:
+                return None
+        except Unreadable:
+            continue
+    return None
+
+
+def grade(kind: str, answer: dict, data: dict, response: str, steps: list[str] | None = None) -> dict:
+    """{"status": "graded", correct, score, feedback, reason, error_step} or {"status": "invalid", …}."""
+    data = data or {}
+    try:
+        result = _GRADERS[kind](answer, data, response)
+    except Unreadable as e:
+        fmt = data.get("answer_format") or ANSWER_FORMAT.get(kind, "")
+        return {
+            "status": "invalid",
+            "feedback": f"Mình chưa đọc được câu trả lời. {fmt}".strip(),
+            "detail": str(e),
+        }
+    result["error_step"] = None
+    if not result["correct"] and steps:
+        step = first_wrong_step(kind, answer, steps)
+        if step is not None:
+            result["error_step"] = step
+            result["feedback"] += f" Bước {step} chưa đúng: nó không tương đương với bước trước."
+    return {"status": "graded"} | result

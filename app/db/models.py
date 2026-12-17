@@ -1,0 +1,246 @@
+"""Core tables (plan §7, account model in docs/02-screen-index.md).
+
+Types are kept portable (no Postgres-only columns yet) so development and tests run on SQLite.
+pgvector tables arrive with the knowledge layer.
+"""
+
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Family(Base):
+    """The paying household. Owns the plan and every learner profile."""
+
+    __tablename__ = "families"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    # trial | active | grace | paused | cancelled
+    status: Mapped[str] = mapped_column(String(16), default="trial")
+    plan: Mapped[str] = mapped_column(String(16), default="family")
+    trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    users: Mapped[list["User"]] = relationship(back_populates="family")
+    profiles: Mapped[list["Profile"]] = relationship(back_populates="family", order_by="Profile.created_at")
+
+
+class User(Base):
+    """An adult login (parent, admin, or a 16+ learner who owns their account)."""
+
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
+    name: Mapped[str | None] = mapped_column(String(120))
+    # parent | admin
+    role: Mapped[str] = mapped_column(String(16), default="parent")
+    family_id: Mapped[str] = mapped_column(ForeignKey("families.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    family: Mapped[Family] = relationship(back_populates="users")
+
+
+class Profile(Base):
+    """A learner. Under-16 learners have no login of their own."""
+
+    __tablename__ = "profiles"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    family_id: Mapped[str] = mapped_column(ForeignKey("families.id"), index=True)
+    display_name: Mapped[str] = mapped_column(String(60))
+    birth_year: Mapped[int] = mapped_column(Integer)
+    grade: Mapped[int | None] = mapped_column(Integer)
+    avatar: Mapped[str] = mapped_column(String(32), default="owl")
+    # Hash of the optional 4-digit PIN used on a shared device.
+    pin_hash: Mapped[str | None] = mapped_column(String(128))
+    # Short notes the learner can see and edit ("friend memory", plan §4.7).
+    memory: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    family: Mapped[Family] = relationship(back_populates="profiles")
+
+
+class LoginToken(Base):
+    """A one-time magic-link token. Only its hash is stored."""
+
+    __tablename__ = "login_tokens"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class AuthSession(Base):
+    """A browser session. The cookie holds the raw token; the table holds its hash."""
+
+    __tablename__ = "auth_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    # The learner currently using this device ("Ai đang học?"); null while in the parent area.
+    profile_id: Mapped[str | None] = mapped_column(ForeignKey("profiles.id"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    user: Mapped[User] = relationship()
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    subject: Mapped[str] = mapped_column(String(16))
+    # friend | tutor
+    mode: Mapped[str] = mapped_column(String(8), default="tutor")
+    title: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    messages: Mapped[list["Message"]] = relationship(
+        back_populates="conversation", order_by="Message.created_at", cascade="all, delete-orphan"
+    )
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    # user | assistant
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text)
+    # Which tool calls backed the answer (plan §4.7 "logging"): [{name, arguments, output}]
+    tool_calls: Mapped[list] = mapped_column(JSON, default=list)
+    # full | saver (assistant messages only)
+    tier: Mapped[str | None] = mapped_column(String(8))
+    model: Mapped[str | None] = mapped_column(String(64))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    reported_wrong: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")
+
+
+class Item(Base):
+    """One question. Generated items belong to the learner they were made for (plan §4.5)."""
+
+    __tablename__ = "items"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    # Owner of a generated item; null for a shared, reviewed bank item (later).
+    profile_id: Mapped[str | None] = mapped_column(ForeignKey("profiles.id"), index=True)
+    subject: Mapped[str] = mapped_column(String(16))
+    skill: Mapped[str] = mapped_column(String(48), index=True)
+    # "<skill code>@<generator version>", with the seed it rebuilds the same question
+    generator: Mapped[str | None] = mapped_column(String(64))
+    seed: Mapped[int | None] = mapped_column(Integer)
+    difficulty: Mapped[int] = mapped_column(Integer, default=2)
+    # number | expression | set | pair | inequality | choice
+    kind: Mapped[str] = mapped_column(String(16))
+    prompt: Mapped[str] = mapped_column(Text)
+    # choices, answer_format, steps (whether working steps are checked)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    # The key; never sent to the client until the item is solved or revealed.
+    answer: Mapped[dict] = mapped_column(JSON, default=dict)
+    verified_by: Mapped[str] = mapped_column(String(16), default="sympy")
+    # active | reported (hidden until an admin checks it) | hidden
+    status: Mapped[str] = mapped_column(String(12), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Assignment(Base):
+    """A homework set: items chosen by the learner model, with a due date (plan §4.5)."""
+
+    __tablename__ = "assignments"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    subject: Mapped[str] = mapped_column(String(16), default="math")
+    title: Mapped[str] = mapped_column(String(120))
+    # learner | parent
+    created_by: Mapped[str] = mapped_column(String(8), default="learner")
+    created_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    items: Mapped[list["AssignmentItem"]] = relationship(
+        order_by="AssignmentItem.position", cascade="all, delete-orphan"
+    )
+
+
+class AssignmentItem(Base):
+    __tablename__ = "assignment_items"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    assignment_id: Mapped[str] = mapped_column(ForeignKey("assignments.id"), index=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey("items.id"))
+    position: Mapped[int] = mapped_column(Integer)
+    # weak | current | review: why the learner model picked it
+    reason: Mapped[str] = mapped_column(String(12))
+
+    item: Mapped[Item] = relationship()
+
+
+class Attempt(Base):
+    """One answer to one item. Unreadable answers are not stored (they don't count as a try)."""
+
+    __tablename__ = "attempts"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    item_id: Mapped[str] = mapped_column(ForeignKey("items.id"), index=True)
+    assignment_id: Mapped[str | None] = mapped_column(ForeignKey("assignments.id"), index=True)
+    skill: Mapped[str] = mapped_column(String(48), index=True)
+    response: Mapped[str] = mapped_column(Text)
+    steps: Mapped[list] = mapped_column(JSON, default=list)
+    correct: Mapped[bool] = mapped_column(Boolean)
+    score: Mapped[float] = mapped_column(Float)
+    # 1-based index of the first wrong working step (SymPy), if any
+    error_step: Mapped[int | None] = mapped_column(Integer)
+    feedback: Mapped[str] = mapped_column(Text)
+    # The first try on an item is the one that moves the mastery estimate.
+    first_try: Mapped[bool] = mapped_column(Boolean)
+    time_ms: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
+class Mastery(Base):
+    """What the learner model believes about one skill (plan §4.6): BKT estimate + FSRS review card."""
+
+    __tablename__ = "mastery"
+    __table_args__ = (UniqueConstraint("profile_id", "skill"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    skill: Mapped[str] = mapped_column(String(48))
+    p_known: Mapped[float] = mapped_column(Float)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    correct: Mapped[int] = mapped_column(Integer, default=0)
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # py-fsrs Card.to_dict(); reviewed at most once per budget day
+    fsrs: Mapped[dict | None] = mapped_column(JSON)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_day: Mapped[str | None] = mapped_column(String(10))
+
+
+class DailyUsage(Base):
+    """AI turns used per learner per budget day (the day starts at 06:00 Vietnam time)."""
+
+    __tablename__ = "daily_usage"
+    __table_args__ = (UniqueConstraint("profile_id", "day"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    day: Mapped[str] = mapped_column(String(10))  # YYYY-MM-DD
+    full_turns: Mapped[int] = mapped_column(Integer, default=0)
+    saver_turns: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)

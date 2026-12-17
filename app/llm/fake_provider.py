@@ -1,0 +1,69 @@
+"""A deterministic provider for tests and offline development (HOCCUNG_LLM_PROVIDER=fake).
+
+If the learner's message contains an equation or the word "giải", it first asks for a SymPy
+call, then answers with the tool result. Otherwise it replies with a short canned hint.
+"""
+
+import json
+import re
+from collections.abc import AsyncIterator
+
+from app.llm.base import ModelSpec, StepDone, StepEvent, TextDelta, ToolCall, ToolOutput, Usage
+
+_EQUATION = re.compile(r"([0-9a-z+\-*/^()]+=[0-9a-z+\-*/^()]+)", re.I)
+
+
+class FakeProvider:
+    def __init__(self) -> None:
+        self._pending: dict[str, str] = {}
+        self._n = 0
+
+    def _id(self) -> str:
+        self._n += 1
+        return f"fake_{self._n}"
+
+    async def step(
+        self,
+        model: ModelSpec,
+        instructions: str,
+        tools: list[dict],
+        input_items: list[dict] | None = None,
+        previous_response_id: str | None = None,
+        tool_outputs: list[ToolOutput] | None = None,
+        cache_key: str | None = None,
+    ) -> AsyncIterator[StepEvent]:
+        usage = Usage(input=len(instructions) // 4 + 50, cached=len(instructions) // 4, output=40)
+        if previous_response_id and tool_outputs:
+            result = tool_outputs[0].output
+            text = f"Mình đã kiểm tra bằng SymPy: {result}. Bạn thử giải thích lại bước cuối cho mình nhé?"
+            expr = self._pending.pop(previous_response_id, None)
+            if expr:
+                visual = json.dumps({"type": "graph", "expr": expr, "x_range": [-2, 8]})
+                text += f"\n\n```visual\n{visual}\n```"
+            for word in text.split(" "):
+                yield TextDelta(word + " ")
+            yield StepDone(response_id=self._id(), text=text, usage=usage)
+            return
+
+        last_user = next((i["content"] for i in reversed(input_items or []) if i.get("role") == "user"), "")
+        match = _EQUATION.search(last_user)
+        if match or "giải" in last_user.lower():
+            expr = match.group(1).strip() if match else "x^2 - 4 = 0"
+            call = ToolCall(
+                call_id="call_" + self._id(),
+                name="sympy_tool",
+                arguments=json.dumps(
+                    {"operation": "solve", "expression": expr, "variable": None, "other": None}
+                ),
+            )
+            response_id = self._id()
+            left = expr.split("=")[0].strip()
+            if "x" in left and expr.replace(" ", "").endswith("=0"):
+                self._pending[response_id] = left
+            yield StepDone(response_id=response_id, text="", tool_calls=[call], usage=usage)
+            return
+
+        text = "Câu hỏi hay đó! Trước khi mình gợi ý, bạn đã thử bước nào rồi?"
+        for word in text.split(" "):
+            yield TextDelta(word + " ")
+        yield StepDone(response_id=self._id(), text=text, usage=usage)

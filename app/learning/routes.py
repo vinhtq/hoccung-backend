@@ -1,0 +1,599 @@
+"""Practice, homework, progress and the parent report (plan §4.5–4.6, Phase 1 maths pack).
+
+Practice never uses AI turns: questions come from generators and SymPy grades them, so a learner
+who is out of AI turns for the day can keep practising (screen-index state 15).
+"""
+
+import secrets
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.account.security import as_utc, current_profile, current_session
+from app.chat.budget import budget_day
+from app.db.models import (
+    Assignment,
+    AssignmentItem,
+    Attempt,
+    AuthSession,
+    DailyUsage,
+    Family,
+    Item,
+    Mastery,
+    Profile,
+)
+from app.db.session import get_db
+from app.learning import mastery as mm
+from app.learning.generators import VERSION
+from app.learning.select import Pick, homework_picks, learner_grade, next_pick, pools, root_cause
+from app.learning.skills import Skill, get_graph
+from app.sci.runner import run_generate, run_grade
+
+router = APIRouter(prefix="/v1", tags=["learning"])
+
+REVEAL_AFTER_TRIES = 3  # practice: show the answer after this many wrong tries
+REPORT_MIN_ATTEMPTS = 5  # fewer answers than this → "report not ready yet"
+MAX_TIME_PER_ATTEMPT_MS = 10 * 60_000  # a tab left open doesn't count as study time
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def plan_active(family: Family) -> bool:
+    if family.status in ("paused", "cancelled"):
+        return False
+    if family.status == "trial" and family.trial_ends_at and as_utc(family.trial_ends_at) < datetime.now(UTC):
+        return False  # expired trial: review only, data kept 30 days
+    return True
+
+
+def require_active(session: AuthSession) -> None:
+    if not plan_active(session.user.family):
+        raise HTTPException(402, "plan_inactive")
+
+
+async def parent_profile(
+    profile_id: str, session: AuthSession = Depends(current_session), db: AsyncSession = Depends(get_db)
+) -> Profile:
+    """A learner of this family, seen from the parent area (no learner active on this device)."""
+    if session.profile_id:
+        raise HTTPException(403, "parent_area_only")
+    profile = await db.get(Profile, profile_id)
+    if profile is None or profile.family_id != session.user.family_id:
+        raise HTTPException(404, "profile_not_found")
+    return profile
+
+
+async def mastery_rows(db: AsyncSession, profile_id: str) -> dict[str, Mastery]:
+    rows = await db.scalars(select(Mastery).where(Mastery.profile_id == profile_id))
+    return {m.skill: m for m in rows}
+
+
+def skill_or_404(code: str) -> Skill:
+    skill = get_graph().get(code)
+    if skill is None:
+        raise HTTPException(404, "skill_not_found")
+    return skill
+
+
+def solution(item: Item) -> dict:
+    return {"display": item.answer.get("display"), "tex": item.answer.get("tex")}
+
+
+def item_out(item: Item, state: dict | None = None) -> dict:
+    skill = get_graph().get(item.skill)
+    out = {
+        "id": item.id,
+        "subject": item.subject,
+        "skill": item.skill,
+        "skill_name": skill.name if skill else item.skill,
+        "kind": item.kind,
+        "prompt": item.prompt,
+        "choices": item.data.get("choices"),
+        "answer_format": item.data.get("answer_format"),
+        "steps": bool(item.data.get("steps")),
+        "difficulty": item.difficulty,
+    }
+    if state is not None:
+        out["state"] = state
+    return out
+
+
+def mastery_out(code: str, m: Mastery | None) -> dict:
+    lv = mm.level(m)
+    return {
+        "skill": code,
+        "p_known": round(m.p_known, 3) if m else None,
+        "level": lv,
+        "level_name": mm.LEVEL_NAMES[lv],
+    }
+
+
+async def make_items(
+    db: AsyncSession, profile: Profile, picks: list[Pick], rows: dict[str, Mastery]
+) -> list[Item]:
+    grade = learner_grade(profile.grade, profile.birth_year)
+    specs = [
+        {
+            "code": p.skill.code,
+            "difficulty": mm.difficulty_for(rows.get(p.skill.code), p.skill.grade, grade),
+            "seed": secrets.randbelow(2**31),
+        }
+        for p in picks
+    ]
+    try:
+        drafts = await run_generate(specs)
+    except TimeoutError as e:
+        raise HTTPException(503, "generator_busy") from e
+    items = []
+    for spec, draft in zip(specs, drafts, strict=True):
+        item = Item(
+            profile_id=profile.id,
+            subject="math",
+            skill=spec["code"],
+            generator=f"{spec['code']}@{VERSION}",
+            seed=spec["seed"],
+            difficulty=spec["difficulty"],
+            kind=draft["kind"],
+            prompt=draft["prompt"],
+            data=draft["data"],
+            answer=draft["answer"],
+        )
+        db.add(item)
+        items.append(item)
+    return items
+
+
+def item_states(attempts: list[Attempt], homework: bool) -> dict[str, dict]:
+    """Per item: tries, solved, last feedback, and whether the answer may be shown."""
+    by_item: dict[str, list[Attempt]] = defaultdict(list)
+    for a in sorted(attempts, key=lambda a: as_utc(a.created_at)):
+        by_item[a.item_id].append(a)
+    states = {}
+    for item_id, tries in by_item.items():
+        solved = any(a.correct for a in tries)
+        states[item_id] = {
+            "tries": len(tries),
+            "solved": solved,
+            "first_try_correct": tries[0].correct,
+            "done": solved or len(tries) >= REVEAL_AFTER_TRIES,
+            "last_feedback": tries[-1].feedback,
+            "last_answer": tries[-1].response,
+            "reveal": solved or (not homework and len(tries) >= REVEAL_AFTER_TRIES),
+        }
+    return states
+
+
+# ---------------------------------------------------------------- skills and practice
+
+
+@router.get("/learning/skills")
+async def list_skills(subject: str = "math") -> dict:
+    if subject != "math":
+        raise HTTPException(404, "subject_not_ready")
+    return {"subject": subject, "skills": [s.as_dict() for s in get_graph(subject).skills]}
+
+
+class PracticeIn(BaseModel):
+    skill: str | None = Field(default=None, max_length=48)
+
+
+@router.post("/practice/next", status_code=201)
+async def practice_next(
+    body: PracticeIn,
+    session: AuthSession = Depends(current_session),
+    profile: Profile = Depends(current_profile),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    require_active(session)
+    rows = await mastery_rows(db, profile.id)
+    if body.skill:
+        pick = Pick(skill_or_404(body.skill), "current")
+    else:
+        pick = next_pick(get_graph(), rows, learner_grade(profile.grade, profile.birth_year))
+    (item,) = await make_items(db, profile, [pick], rows)
+    await db.commit()
+    return item_out(item) | {"reason": pick.reason}
+
+
+class AttemptIn(BaseModel):
+    answer: str = Field(min_length=1, max_length=500)
+    steps: list[Annotated[str, Field(max_length=300)]] = Field(default_factory=list, max_length=20)
+    homework_id: str | None = None
+    time_ms: int | None = Field(default=None, ge=0, le=3_600_000)
+
+
+@router.post("/items/{item_id}/attempts")
+async def answer_item(
+    item_id: str,
+    body: AttemptIn,
+    session: AuthSession = Depends(current_session),
+    profile: Profile = Depends(current_profile),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    require_active(session)
+    item = await db.get(Item, item_id)
+    if item is None or item.profile_id != profile.id:
+        raise HTTPException(404, "item_not_found")
+    if item.status != "active":
+        raise HTTPException(409, "item_hidden")
+    if body.homework_id:
+        link = await db.scalar(
+            select(AssignmentItem)
+            .join(Assignment)
+            .where(
+                AssignmentItem.assignment_id == body.homework_id,
+                AssignmentItem.item_id == item.id,
+                Assignment.profile_id == profile.id,
+            )
+        )
+        if link is None:
+            raise HTTPException(404, "homework_item_not_found")
+    else:
+        # An item that belongs to a homework set is always answered as homework.
+        link = await db.scalar(select(AssignmentItem).where(AssignmentItem.item_id == item.id))
+    homework_id = link.assignment_id if link else None
+
+    result = await run_grade(
+        {
+            "kind": item.kind,
+            "answer": item.answer,
+            "data": item.data,
+            "response": body.answer,
+            "steps": body.steps,
+        }
+    )
+    if result["status"] != "graded":
+        return {"status": "invalid", "feedback": result["feedback"]}
+
+    previous = (
+        await db.scalars(select(Attempt).where(Attempt.item_id == item.id, Attempt.profile_id == profile.id))
+    ).all()
+    first_try = not previous
+    attempt = Attempt(
+        profile_id=profile.id,
+        item_id=item.id,
+        assignment_id=homework_id,
+        skill=item.skill,
+        response=body.answer,
+        steps=body.steps,
+        correct=result["correct"],
+        score=result["score"],
+        error_step=result["error_step"],
+        feedback=result["feedback"],
+        first_try=first_try,
+        time_ms=body.time_ms,
+    )
+    db.add(attempt)
+
+    m = await db.scalar(select(Mastery).where(Mastery.profile_id == profile.id, Mastery.skill == item.skill))
+    if first_try:
+        if m is None:
+            m = mm.new_mastery(profile.id, item.skill)
+            db.add(m)
+        mm.record(
+            m,
+            correct=result["correct"],
+            kind=item.kind,
+            n_choices=len(item.data.get("choices") or []),
+            day=budget_day(),
+        )
+    await db.commit()
+
+    state = item_states([*previous, attempt], homework=homework_id is not None)[item.id]
+    out = {
+        "status": "graded",
+        "correct": result["correct"],
+        "score": result["score"],
+        "feedback": result["feedback"],
+        "error_step": result["error_step"],
+        "tries": state["tries"],
+        "done": state["done"],
+        "mastery": mastery_out(item.skill, m),
+    }
+    if state["reveal"]:
+        out["solution"] = solution(item)
+    return out
+
+
+@router.post("/items/{item_id}/report")
+async def report_item(
+    item_id: str, profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    """'This question is wrong': hidden until an admin checks it (plan §4.8)."""
+    item = await db.get(Item, item_id)
+    if item is None or item.profile_id != profile.id:
+        raise HTTPException(404, "item_not_found")
+    if item.status == "active":
+        item.status = "reported"
+        await db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- homework
+
+
+class HomeworkIn(BaseModel):
+    count: int = Field(default=10, ge=3, le=30)
+    skill: str | None = Field(default=None, max_length=48)
+    due_in_days: int = Field(default=7, ge=1, le=30)
+    title: str | None = Field(default=None, max_length=120)
+
+
+async def _create_homework(
+    db: AsyncSession, profile: Profile, body: HomeworkIn, created_by: str, user_id: str | None
+) -> Assignment:
+    focus = skill_or_404(body.skill) if body.skill else None
+    rows = await mastery_rows(db, profile.id)
+    picks = homework_picks(
+        get_graph(), rows, learner_grade(profile.grade, profile.birth_year), body.count, focus=focus
+    )
+    items = await make_items(db, profile, picks, rows)
+    now = datetime.now(UTC)
+    title = body.title or (f"Bài tập: {focus.name}" if focus else f"Bài tập ngày {now:%d/%m}")
+    hw = Assignment(
+        profile_id=profile.id,
+        title=title,
+        created_by=created_by,
+        created_by_user_id=user_id,
+        due_at=now + timedelta(days=body.due_in_days),
+    )
+    db.add(hw)
+    await db.flush()
+    for i, (pick, item) in enumerate(zip(picks, items, strict=True)):
+        db.add(AssignmentItem(assignment_id=hw.id, item_id=item.id, position=i, reason=pick.reason))
+    await db.commit()
+    return hw
+
+
+def homework_summary(hw: Assignment, attempts: list[Attempt]) -> dict:
+    states = item_states(attempts, homework=True)
+    total = len(hw.items)
+    done = sum(1 for ai in hw.items if states.get(ai.item_id, {}).get("done"))
+    solved = sum(1 for ai in hw.items if states.get(ai.item_id, {}).get("solved"))
+    status = "done" if done == total else "overdue" if as_utc(hw.due_at) < datetime.now(UTC) else "open"
+    return {
+        "id": hw.id,
+        "title": hw.title,
+        "subject": hw.subject,
+        "created_by": hw.created_by,
+        "due_at": as_utc(hw.due_at).isoformat(),
+        "created_at": as_utc(hw.created_at).isoformat(),
+        "total": total,
+        "done": done,
+        "solved": solved,
+        "status": status,
+    }
+
+
+async def _homework_with_attempts(
+    db: AsyncSession, profile_id: str
+) -> list[tuple[Assignment, list[Attempt]]]:
+    homeworks = (
+        await db.scalars(
+            select(Assignment)
+            .where(Assignment.profile_id == profile_id)
+            .options(selectinload(Assignment.items))
+            .order_by(Assignment.created_at.desc())
+            .limit(50)
+        )
+    ).all()
+    ids = [hw.id for hw in homeworks]
+    attempts = (await db.scalars(select(Attempt).where(Attempt.assignment_id.in_(ids)))).all() if ids else []
+    by_hw: dict[str, list[Attempt]] = defaultdict(list)
+    for a in attempts:
+        by_hw[a.assignment_id].append(a)
+    return [(hw, by_hw[hw.id]) for hw in homeworks]
+
+
+@router.post("/homework", status_code=201)
+async def create_homework(
+    body: HomeworkIn,
+    session: AuthSession = Depends(current_session),
+    profile: Profile = Depends(current_profile),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    require_active(session)
+    hw = await _create_homework(db, profile, body, "learner", None)
+    return await homework_detail(hw.id, profile, db)
+
+
+@router.get("/homework")
+async def list_homework(
+    profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+) -> list[dict]:
+    return [homework_summary(hw, attempts) for hw, attempts in await _homework_with_attempts(db, profile.id)]
+
+
+@router.get("/homework/{homework_id}")
+async def homework_detail(
+    homework_id: str, profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    hw = await db.scalar(
+        select(Assignment)
+        .where(Assignment.id == homework_id, Assignment.profile_id == profile.id)
+        .options(selectinload(Assignment.items).selectinload(AssignmentItem.item))
+    )
+    if hw is None:
+        raise HTTPException(404, "homework_not_found")
+    attempts = (await db.scalars(select(Attempt).where(Attempt.assignment_id == hw.id))).all()
+    states = item_states(list(attempts), homework=True)
+    items = []
+    for ai in hw.items:
+        state = states.get(ai.item_id, {"tries": 0, "solved": False, "done": False, "reveal": False})
+        out = item_out(ai.item, state) | {"reason": ai.reason}
+        if state["reveal"]:
+            out["solution"] = solution(ai.item)
+        items.append(out)
+    return homework_summary(hw, list(attempts)) | {"items": items}
+
+
+# ---------------------------------------------------------------- progress and reports
+
+
+def _progress(rows: dict[str, Mastery], grade: int) -> dict:
+    graph = get_graph()
+    skills = []
+    counts = dict.fromkeys(mm.LEVEL_NAMES, 0)
+    for s in graph.skills:
+        m = rows.get(s.code)
+        lv = mm.level(m)
+        counts[lv] += 1
+        skills.append(
+            s.as_dict()
+            | mastery_out(s.code, m)
+            | {
+                "attempts": m.attempts if m else 0,
+                "correct": m.correct if m else 0,
+                "due_at": as_utc(m.due_at).isoformat() if m and m.due_at else None,
+            }
+        )
+    p = pools(graph, rows, grade)
+    next_steps = [
+        {"skill": s.code, "name": s.name, "reason": reason}
+        for reason in ("weak", "current", "review")
+        for s in p[reason][:1]
+    ]
+    return {"subject": "math", "grade": grade, "levels": counts, "skills": skills, "next_steps": next_steps}
+
+
+@router.get("/learning/progress")
+async def my_progress(
+    profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    """The learner's skill map ("Progress and skill map" screen)."""
+    rows = await mastery_rows(db, profile.id)
+    return _progress(rows, learner_grade(profile.grade, profile.birth_year))
+
+
+@router.get("/parent/profiles/{profile_id}/progress")
+async def child_progress(
+    profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    rows = await mastery_rows(db, profile.id)
+    return _progress(rows, learner_grade(profile.grade, profile.birth_year))
+
+
+@router.post("/parent/profiles/{profile_id}/homework", status_code=201)
+async def assign_homework(
+    body: HomeworkIn,
+    session: AuthSession = Depends(current_session),
+    profile: Profile = Depends(parent_profile),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    require_active(session)
+    hw = await _create_homework(db, profile, body, "parent", session.user_id)
+    return (await _homework_with_attempts_one(db, hw.id)) | {"profile_id": profile.id}
+
+
+async def _homework_with_attempts_one(db: AsyncSession, homework_id: str) -> dict:
+    hw = await db.scalar(
+        select(Assignment).where(Assignment.id == homework_id).options(selectinload(Assignment.items))
+    )
+    attempts = (await db.scalars(select(Attempt).where(Attempt.assignment_id == homework_id))).all()
+    return homework_summary(hw, list(attempts))
+
+
+@router.get("/parent/profiles/{profile_id}/report")
+async def child_report(
+    profile: Profile = Depends(parent_profile),
+    db: AsyncSession = Depends(get_db),
+    days: int = Query(default=7, ge=1, le=90),
+) -> dict:
+    """Weekly report (plan §4.6): strengths, weak skills with the questions that show it, the
+    likely root cause, next steps, time spent. "ready": false while there is too little data."""
+    graph = get_graph()
+    now = datetime.now(UTC)
+    since = now - timedelta(days=days)
+    grade = learner_grade(profile.grade, profile.birth_year)
+    attempts = (
+        await db.scalars(
+            select(Attempt)
+            .where(Attempt.profile_id == profile.id, Attempt.created_at >= since)
+            .order_by(Attempt.created_at)
+        )
+    ).all()
+    rows = await mastery_rows(db, profile.id)
+    first = [a for a in attempts if a.first_try]
+    ai_turns = await db.scalar(
+        select(func.coalesce(func.sum(DailyUsage.full_turns + DailyUsage.saver_turns), 0)).where(
+            DailyUsage.profile_id == profile.id, DailyUsage.day >= budget_day(since)
+        )
+    )
+    base = {
+        "profile": {"id": profile.id, "display_name": profile.display_name},
+        "period": {"from": since.isoformat(), "to": now.isoformat(), "days": days},
+        "ready": len(first) >= REPORT_MIN_ATTEMPTS,
+        "questions": len(first),
+        "answers": len(attempts),
+        "accuracy": round(sum(a.correct for a in first) / len(first), 2) if first else None,
+        "time_minutes": round(sum(min(a.time_ms or 0, MAX_TIME_PER_ATTEMPT_MS) for a in attempts) / 60_000),
+        "ai_turns": int(ai_turns or 0),
+    }
+
+    by_skill: dict[str, list[Attempt]] = defaultdict(list)
+    for a in first:
+        by_skill[a.skill].append(a)
+    practiced = [code for code in by_skill if code in graph.by_code]
+
+    def skill_line(code: str) -> dict:
+        tries = by_skill[code]
+        return {
+            "skill": code,
+            "name": graph.by_code[code].name,
+            "questions": len(tries),
+            "accuracy": round(sum(a.correct for a in tries) / len(tries), 2),
+        } | mastery_out(code, rows.get(code))
+
+    strengths = sorted(
+        (skill_line(c) for c in practiced if mm.level(rows.get(c)) == "strong"),
+        key=lambda s: -s["p_known"],
+    )[:3]
+
+    weak = []
+    wrong_items = {a.item_id for a in first if not a.correct}
+    items = (
+        {i.id: i for i in (await db.scalars(select(Item).where(Item.id.in_(wrong_items)))).all()}
+        if wrong_items
+        else {}
+    )
+    for code in sorted(practiced, key=lambda c: rows[c].p_known if c in rows else 1):
+        if mm.level(rows.get(code)) != "weak":
+            continue
+        examples = [
+            {
+                "prompt": items[a.item_id].prompt,
+                "answer": a.response,
+                "feedback": a.feedback,
+                "solution": items[a.item_id].answer.get("tex"),
+            }
+            for a in by_skill[code]
+            if not a.correct and a.item_id in items
+        ][:2]
+        cause = root_cause(graph, code, rows, grade)
+        weak.append(
+            skill_line(code)
+            | {
+                "examples": examples,
+                "root_cause": {"skill": cause.code, "name": cause.name} if cause else None,
+            }
+        )
+
+    homeworks = await _homework_with_attempts(db, profile.id)
+    hw_status = defaultdict(int)
+    for hw, hw_attempts in homeworks:
+        hw_status[homework_summary(hw, hw_attempts)["status"]] += 1
+
+    return base | {
+        "skills_practiced": [skill_line(c) for c in practiced],
+        "strengths": strengths,
+        "weak": weak[:5],
+        "next_steps": _progress(rows, grade)["next_steps"],
+        "homework": {k: hw_status[k] for k in ("open", "overdue", "done")},
+    }
