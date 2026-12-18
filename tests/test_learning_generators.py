@@ -14,6 +14,7 @@ def test_every_skill_has_a_generator_and_the_graph_is_valid():
     assert codes == set(GENERATORS)
     assert {s.grade for s in GRAPH.skills} == set(range(1, 13))
     assert {s.grade for s in get_graph("physics").skills} == set(range(6, 13))
+    assert {s.grade for s in get_graph("chemistry").skills} == set(range(7, 13))
 
 
 def test_graph_rejects_cycles_and_unknown_prerequisites():

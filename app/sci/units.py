@@ -1,7 +1,8 @@
-"""Physical quantities for the physics pack (plan §4.5): reading "54 km/h", "2,5.10^3 N", "3 giờ".
+"""Physical quantities for the physics and chemistry packs (plan §4.5): "54 km/h", "2,5.10^3 N", "0,5 M".
 
 Pint does the units. This module only turns what a Vietnamese learner types into something Pint
-reads: decimal comma, "2,5.10^3" / "2,5×10^3" powers of ten, Vietnamese time words, Ω, µ, °C.
+reads: decimal comma, "2,5.10^3" / "2,5×10^3" powers of ten, Vietnamese time words, Ω, µ, °C,
+and counted particles ("nguyên tử", "phân tử": Pint's particle, 1/N_A mol).
 """
 
 import re
@@ -22,6 +23,11 @@ _UNIT_WORDS = [
     ("ngày", "day"),
     ("năm", "year"),
     ("lít", "liter"),
+    ("gam", "gram"),
+    ("nguyên tử", "particle"),
+    ("phân tử", "particle"),
+    ("hạt", "particle"),
+    ("đvC", "dalton"),
     ("ôm", "ohm"),
     ("Ω", "ohm"),
     ("Ohm", "ohm"),
@@ -114,4 +120,11 @@ _DIMENSION_NAMES = [
     ("T", "cảm ứng từ"),
     ("V/m", "cường độ điện trường"),
     ("J/(kg*K)", "nhiệt dung riêng"),
+    ("mol", "lượng chất"),
+    ("M", "nồng độ mol"),
+    ("g/mol", "khối lượng mol"),
+    ("g/L", "nồng độ khối lượng"),
+    ("M/s", "tốc độ phản ứng"),
+    ("kJ/mol", "năng lượng tính cho 1 mol"),
+    ("percent", "tỉ lệ phần trăm"),
 ]

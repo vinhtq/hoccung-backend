@@ -62,6 +62,8 @@ def qty(value: sp.Expr, unit: str) -> tuple[dict, str]:
         text = f"{dec_str(mr)}.10^{e}"
         tex = f"{dec_str(mr).replace(',', '{,}')} \\cdot 10^{{{e}}}"
         exact = v.is_Rational and mr * sp.Integer(10) ** e == v
+        if v.is_Rational:  # "6022/1000*10**23": the key parser refuses 16-digit numbers
+            key["value"] = f"{sp.Rational(v / sp.Integer(10) ** e)}*10**({e})"
         note = "" if exact else SCI_NOTE
         if note:
             key["rel_tol"] = 0.006

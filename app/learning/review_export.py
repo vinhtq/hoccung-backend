@@ -47,6 +47,18 @@ PHYSICS_RULES = """\
 - **Quy ước:** g = 10 m/s² (trừ khi đề cho số khác), dấu phẩy thập phân, lũy thừa của 10 viết 2,5.10^3.
 """
 
+CHEMISTRY_RULES = """\
+- **Chấm đáp số có đơn vị (Hoá học):** như Vật lí: chấp nhận đơn vị cùng loại và tự đổi (250 mL đúng với
+  0,25 L; 0,5 mol/L đúng với 0,5 M; «nguyên tử», «phân tử» được hiểu là số hạt). Thiếu đơn vị được nửa điểm;
+  sai loại đơn vị (mol thay cho M) báo «đơn vị chưa đúng». pH, hoá trị, số oxi hoá, tổng hệ số là số không
+  đơn vị. Câu chọn công thức có 4 phương án.
+- **Quy ước:** nguyên tử khối làm tròn như sách (Cl = 35,5), mỗi câu ghi rõ nguyên tử khối cần dùng;
+  N_A = 6,022.10^23; 1 mol khí ở điều kiện chuẩn (25 °C, 1 bar) chiếm 24,79 L; không khí chứa 20 % thể tích
+  oxygen; F = 96 500 C/mol; tên chất theo danh pháp IUPAC như sách mới (sodium, ethanol…).
+- **Số liệu:** chọn để đáp án ra số chính xác; chỉ yêu cầu làm tròn khi bản chất bài cho số lẻ (phần trăm,
+  K_C, điện phân).
+"""
+
 ASK_TEACHER = """\
 ## Thầy cô xem giúp
 
@@ -86,9 +98,10 @@ def export(subject: str) -> tuple[str, str]:
             f_review=FOCUS_MIX["review"],
         ),
     ]
-    if subject == "physics":
+    extra = {"physics": PHYSICS_RULES, "chemistry": CHEMISTRY_RULES}.get(subject)
+    if extra:
         md[-1] = md[-1].rstrip("\n")
-        md.append(PHYSICS_RULES)
+        md.append(extra)
     rows = []
     for grade in sorted(by_grade):
         md += [f"## Lớp {grade}", ""]
@@ -108,7 +121,12 @@ def export(subject: str) -> tuple[str, str]:
                     q = generate(s.code, d, seed)
                     formula = q["data"].get("formula", "")
                     answer = q["answer"]["display"]
-                    prompt = q["prompt"].replace("|", "\\|").replace("\n", " ")
+                    question = q["prompt"]
+                    if q["kind"] == "choice":
+                        choices = q["data"]["choices"]
+                        answer = choices[q["answer"]["index"]]
+                        question += " " + "  ".join(f"{'ABCD'[i]}. {c}" for i, c in enumerate(choices))
+                    prompt = question.replace("|", "\\|").replace("\n", " ")
                     md.append(f"| {DIFFICULTY[d]} | {prompt} | {answer} | {formula} |")
                     rows.append(
                         {
@@ -118,7 +136,7 @@ def export(subject: str) -> tuple[str, str]:
                             "Kỹ năng": s.name,
                             "Độ khó": d,
                             "Mẫu số": seed,
-                            "Câu hỏi": q["prompt"],
+                            "Câu hỏi": question,
                             "Đáp án": answer,
                             "Công thức / cách giải": formula,
                             "Cách viết đáp án": q["data"].get("answer_format") or ANSWER_FORMAT[q["kind"]],
