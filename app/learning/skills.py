@@ -20,6 +20,7 @@ class Skill:
     name: str
     prereqs: tuple[str, ...]
     order: int  # position in the programme, used to pick "the next topic"
+    math_basis: tuple[str, ...] = ()  # maths skills a science topic leans on (informational)
 
     def as_dict(self) -> dict:
         return {
@@ -28,6 +29,7 @@ class Skill:
             "grade": self.grade,
             "name": self.name,
             "prereqs": list(self.prereqs),
+            "math_basis": list(self.math_basis),
         }
 
 
@@ -67,6 +69,10 @@ class SkillGraph:
         return self.by_code.get(code)
 
 
+# Subjects with a practice pack (curriculum + generators). Chat works for every subject.
+READY_SUBJECTS = ("math", "physics")
+
+
 @lru_cache
 def get_graph(subject: str = "math") -> SkillGraph:
     path = get_settings().content_dir / "curriculum" / f"{subject}.yaml"
@@ -79,7 +85,27 @@ def get_graph(subject: str = "math") -> SkillGraph:
             name=s["name"],
             prereqs=tuple(s.get("prereqs") or ()),
             order=i,
+            math_basis=tuple(s.get("math_basis") or ()),
         )
         for i, s in enumerate(raw["skills"])
     ]
     return SkillGraph(subject, skills)
+
+
+def find_skill(code: str) -> Skill | None:
+    """A skill of any ready subject (codes are unique across subjects: m…, p…)."""
+    for subject in READY_SUBJECTS:
+        skill = get_graph(subject).get(code)
+        if skill is not None:
+            return skill
+    return None
+
+
+def check_all() -> None:
+    """Start-up check: every ready subject loads, and math_basis names real maths skills."""
+    maths = get_graph("math")
+    for subject in READY_SUBJECTS:
+        for s in get_graph(subject).skills:
+            unknown = [c for c in s.math_basis if c not in maths.by_code]
+            if unknown:
+                raise ValueError(f"{s.code}: unknown math_basis {unknown}")

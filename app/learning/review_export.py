@@ -1,0 +1,148 @@
+"""Exports each subject's skills and sample questions to hoccung-content/review for teachers.
+
+    uv run python -m app.learning.review_export            # every ready subject
+    uv run python -m app.learning.review_export physics    # one subject
+
+Writes review/<subject>.md (to read) and review/<subject>.csv (to annotate in Excel / Google
+Sheets: one row per sample question, with columns for the teacher's verdict and comment). The
+questions are made by the real generators with fixed seeds, so the file shows exactly what
+learners get, and re-running it gives the same file until a generator changes.
+"""
+
+import csv
+import sys
+from collections import defaultdict
+from datetime import date
+
+from app.config import get_settings
+from app.learning.generators import generate
+from app.learning.grading import ANSWER_FORMAT
+from app.learning.select import FOCUS_MIX, HOMEWORK_MIX
+from app.learning.skills import READY_SUBJECTS, get_graph
+
+SUBJECT_NAMES = {"math": "Toán", "physics": "Vật lí", "chemistry": "Hoá học", "literature": "Ngữ văn"}
+DIFFICULTY = {1: "1 · làm quen", 2: "2 · cơ bản", 3: "3 · nâng cao"}
+SEEDS = (1, 2)  # two samples per skill and difficulty
+
+RULES = """\
+## Cách Học cùng dùng các câu hỏi này
+
+- **Sinh câu hỏi:** mỗi kỹ năng có một bộ sinh câu hỏi. Số liệu được chọn ngẫu nhiên trong khoảng hợp lý
+  của lớp đó; đáp án do máy tính (SymPy) tính từ chính số liệu của câu, không do AI viết. Câu nào đáp án
+  không tự kiểm tra được thì không bao giờ được đưa ra.
+- **Độ khó:** 1 = làm quen (áp dụng thẳng), 2 = cơ bản (thường có đổi đơn vị hoặc thêm một bước),
+  3 = nâng cao (làm ngược công thức hoặc hai bước). Học cùng chọn độ khó theo mức nắm vững của học sinh.
+- **Luyện tập:** sai 3 lần thì hiện đáp án. **Bài tập về nhà:** không hiện đáp án cho đến khi làm đúng;
+  «Hỏi Học cùng» chỉ gợi ý từng bước.
+- **Bài tập về nhà tự trộn:** {weak:.0%} kỹ năng còn yếu (kèm kỹ năng nền nếu nền cũng yếu),
+  {current:.0%} bài đang học, {review:.0%} ôn lại theo lịch lặp lại ngắt quãng. Khi phụ huynh chọn một
+  kỹ năng: {f_current:.0%} kỹ năng đó, {f_weak:.0%} chỗ yếu, {f_review:.0%} ôn lại.
+"""
+
+PHYSICS_RULES = """\
+- **Chấm đáp số có đơn vị (Vật lí):** chấp nhận mọi đơn vị cùng loại và tự đổi (45 km/h đúng với 12,5 m/s).
+  Thiếu đơn vị: «giá trị đúng nhưng thiếu đơn vị», được nửa điểm. Sai loại đơn vị (N thay cho m/s): báo
+  «đơn vị chưa đúng». Lệch đúng một hệ số đổi đơn vị (3,6; 10; 60; 100; 1000; 3600…): nhắc «kiểm tra bước đổi
+  đơn vị». Sai số cho phép 0,2 %; câu yêu cầu làm tròn thì cho phép lệch nửa đơn vị của chữ số cuối.
+- **Quy ước:** g = 10 m/s² (trừ khi đề cho số khác), dấu phẩy thập phân, lũy thừa của 10 viết 2,5.10^3.
+"""
+
+ASK_TEACHER = """\
+## Thầy cô xem giúp
+
+1. Tên kỹ năng, lớp và thứ tự có đúng chương trình GDPT 2018 không? Thiếu kỹ năng quan trọng nào?
+2. Kỹ năng nền (điều kiện trước) có hợp lý không?
+3. Câu hỏi mẫu: đề có rõ, đúng thuật ngữ sách giáo khoa, số liệu có thực tế không? Đáp án có đúng không?
+4. Độ khó 1–2–3 có tăng dần hợp lý không?
+
+Ghi nhận xét vào file **{csv}** (cột «Nhận xét: Đạt / Sửa / Bỏ» và «Góp ý»), mở bằng Excel hoặc Google Sheets.
+"""
+
+
+def export(subject: str) -> tuple[str, str]:
+    graph = get_graph(subject)
+    maths = get_graph("math")
+    out = get_settings().content_dir / "review"
+    out.mkdir(exist_ok=True)
+    name = SUBJECT_NAMES.get(subject, subject)
+    by_grade = defaultdict(list)
+    for s in graph.skills:
+        by_grade[s.grade].append(s)
+
+    md = [
+        f"# Học cùng · {name}: kỹ năng và câu hỏi mẫu để thầy cô xem lại",
+        "",
+        f"Tạo tự động ngày {date.today():%d/%m/%Y} từ mã nguồn (hoccung-backend, `review_export`). "
+        f"{len(graph.skills)} kỹ năng, lớp {min(by_grade)}–{max(by_grade)}, "
+        f"{len(SEEDS)} câu mẫu cho mỗi độ khó. Đừng sửa file này trực tiếp: góp ý vào file CSV đi kèm.",
+        "",
+        ASK_TEACHER.format(csv=f"{subject}.csv"),
+        RULES.format(
+            weak=HOMEWORK_MIX["weak"],
+            current=HOMEWORK_MIX["current"],
+            review=HOMEWORK_MIX["review"],
+            f_current=FOCUS_MIX["current"],
+            f_weak=FOCUS_MIX["weak"],
+            f_review=FOCUS_MIX["review"],
+        ),
+    ]
+    if subject == "physics":
+        md[-1] = md[-1].rstrip("\n")
+        md.append(PHYSICS_RULES)
+    rows = []
+    for grade in sorted(by_grade):
+        md += [f"## Lớp {grade}", ""]
+        for s in by_grade[grade]:
+            md.append(f"### {s.name}")
+            md.append("")
+            meta = [f"Mã `{s.code}`"]
+            if s.prereqs:
+                meta.append(f"Cần trước: {', '.join(graph.by_code[p].name for p in s.prereqs)}")
+            if s.math_basis:
+                meta.append(f"Nền Toán: {', '.join(maths.by_code[p].name for p in s.math_basis)}")
+            md += [" · ".join(meta), ""]
+            md.append("| Độ khó | Câu hỏi | Đáp án | Công thức |")
+            md.append("|---|---|---|---|")
+            for d in (1, 2, 3):
+                for seed in SEEDS:
+                    q = generate(s.code, d, seed)
+                    formula = q["data"].get("formula", "")
+                    answer = q["answer"]["display"]
+                    prompt = q["prompt"].replace("|", "\\|").replace("\n", " ")
+                    md.append(f"| {DIFFICULTY[d]} | {prompt} | {answer} | {formula} |")
+                    rows.append(
+                        {
+                            "Môn": name,
+                            "Lớp": grade,
+                            "Mã kỹ năng": s.code,
+                            "Kỹ năng": s.name,
+                            "Độ khó": d,
+                            "Mẫu số": seed,
+                            "Câu hỏi": q["prompt"],
+                            "Đáp án": answer,
+                            "Công thức / cách giải": formula,
+                            "Cách viết đáp án": q["data"].get("answer_format") or ANSWER_FORMAT[q["kind"]],
+                            "Nhận xét: Đạt / Sửa / Bỏ": "",
+                            "Góp ý": "",
+                        }
+                    )
+            md.append("")
+    md_path = out / f"{subject}.md"
+    csv_path = out / f"{subject}.csv"
+    md_path.write_text("\n".join(md), encoding="utf-8", newline="\n")
+    with csv_path.open("w", encoding="utf-8-sig", newline="") as f:  # BOM: Excel opens it as UTF-8
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    return str(md_path), str(csv_path)
+
+
+def main(argv: list[str]) -> None:
+    subjects = argv or list(READY_SUBJECTS)
+    for subject in subjects:
+        md, csv_file = export(subject)
+        print(f"{subject}: {md}, {csv_file}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

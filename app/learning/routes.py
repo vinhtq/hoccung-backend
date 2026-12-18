@@ -1,4 +1,5 @@
-"""Practice, homework, progress and the parent report (plan §4.5–4.6, Phase 1 maths pack).
+"""Practice, homework, progress and the parent report (plan §4.5–4.6): every subject with a pack
+(skills.READY_SUBJECTS: maths, physics).
 
 Practice never uses AI turns: questions come from generators and SymPy grades them, so a learner
 who is out of AI turns for the day can keep practising (screen-index state 15).
@@ -34,7 +35,7 @@ from app.db.session import get_db
 from app.learning import mastery as mm
 from app.learning.generators import VERSION
 from app.learning.select import Pick, homework_picks, learner_grade, next_pick, pools, root_cause
-from app.learning.skills import Skill, get_graph
+from app.learning.skills import READY_SUBJECTS, Skill, find_skill, get_graph
 from app.sci.runner import run_generate, run_grade
 
 router = APIRouter(prefix="/v1", tags=["learning"])
@@ -77,8 +78,17 @@ async def mastery_rows(db: AsyncSession, profile_id: str) -> dict[str, Mastery]:
     return {m.skill: m for m in rows}
 
 
+SubjectField = Field(default="math", max_length=16)
+
+
+def subject_or_404(subject: str) -> str:
+    if subject not in READY_SUBJECTS:
+        raise HTTPException(404, "subject_not_ready")
+    return subject
+
+
 def skill_or_404(code: str) -> Skill:
-    skill = get_graph().get(code)
+    skill = find_skill(code)
     if skill is None:
         raise HTTPException(404, "skill_not_found")
     return skill
@@ -89,7 +99,7 @@ def solution(item: Item) -> dict:
 
 
 def item_out(item: Item, state: dict | None = None) -> dict:
-    skill = get_graph().get(item.skill)
+    skill = find_skill(item.skill)
     out = {
         "id": item.id,
         "subject": item.subject,
@@ -99,6 +109,7 @@ def item_out(item: Item, state: dict | None = None) -> dict:
         "prompt": item.prompt,
         "choices": item.data.get("choices"),
         "answer_format": item.data.get("answer_format"),
+        "units": item.data.get("units"),
         "steps": bool(item.data.get("steps")),
         "difficulty": item.difficulty,
     }
@@ -137,10 +148,10 @@ async def make_items(
     except TimeoutError as e:
         raise HTTPException(503, "generator_busy") from e
     items = []
-    for spec, draft in zip(specs, drafts, strict=True):
+    for pick, spec, draft in zip(picks, specs, drafts, strict=True):
         item = Item(
             profile_id=profile.id,
-            subject="math",
+            subject=pick.skill.subject,
             skill=spec["code"],
             generator=f"{spec['code']}@{VERSION}",
             seed=spec["seed"],
@@ -180,12 +191,12 @@ def item_states(attempts: list[Attempt], homework: bool) -> dict[str, dict]:
 
 @router.get("/learning/skills")
 async def list_skills(subject: str = "math") -> dict:
-    if subject != "math":
-        raise HTTPException(404, "subject_not_ready")
+    subject_or_404(subject)
     return {"subject": subject, "skills": [s.as_dict() for s in get_graph(subject).skills]}
 
 
 class PracticeIn(BaseModel):
+    subject: str = SubjectField
     skill: str | None = Field(default=None, max_length=48)
 
 
@@ -201,7 +212,8 @@ async def practice_next(
     if body.skill:
         pick = Pick(skill_or_404(body.skill), "current")
     else:
-        pick = next_pick(get_graph(), rows, learner_grade(profile.grade, profile.birth_year))
+        graph = get_graph(subject_or_404(body.subject))
+        pick = next_pick(graph, rows, learner_grade(profile.grade, profile.birth_year))
     (item,) = await make_items(db, profile, [pick], rows)
     await db.commit()
     return item_out(item) | {"reason": pick.reason}
@@ -330,7 +342,7 @@ async def ask_tutor(
     item = await db.get(Item, item_id)
     if item is None or item.profile_id != profile.id:
         raise HTTPException(404, "item_not_found")
-    skill = get_graph().get(item.skill)
+    skill = find_skill(item.skill)
     conv = Conversation(
         profile_id=profile.id,
         subject=item.subject,
@@ -347,6 +359,7 @@ async def ask_tutor(
 
 
 class HomeworkIn(BaseModel):
+    subject: str = SubjectField
     count: int = Field(default=10, ge=3, le=30)
     skill: str | None = Field(default=None, max_length=48)
     due_in_days: int = Field(default=7, ge=1, le=30)
@@ -357,15 +370,17 @@ async def _create_homework(
     db: AsyncSession, profile: Profile, body: HomeworkIn, created_by: str, user_id: str | None
 ) -> Assignment:
     focus = skill_or_404(body.skill) if body.skill else None
+    subject = focus.subject if focus else subject_or_404(body.subject)
     rows = await mastery_rows(db, profile.id)
     picks = homework_picks(
-        get_graph(), rows, learner_grade(profile.grade, profile.birth_year), body.count, focus=focus
+        get_graph(subject), rows, learner_grade(profile.grade, profile.birth_year), body.count, focus=focus
     )
     items = await make_items(db, profile, picks, rows)
     now = datetime.now(UTC)
     title = body.title or (f"Bài tập: {focus.name}" if focus else f"Bài tập ngày {now:%d/%m}")
     hw = Assignment(
         profile_id=profile.id,
+        subject=subject,
         title=title,
         created_by=created_by,
         created_by_user_id=user_id,
@@ -464,8 +479,8 @@ async def homework_detail(
 # ---------------------------------------------------------------- progress and reports
 
 
-def _progress(rows: dict[str, Mastery], grade: int) -> dict:
-    graph = get_graph()
+def _progress(rows: dict[str, Mastery], grade: int, subject: str = "math") -> dict:
+    graph = get_graph(subject)
     skills = []
     counts = dict.fromkeys(mm.LEVEL_NAMES, 0)
     for s in graph.skills:
@@ -479,24 +494,24 @@ def _progress(rows: dict[str, Mastery], grade: int) -> dict:
         for reason in ("weak", "current", "review")
         for s in p[reason][:1]
     ]
-    return {"subject": "math", "grade": grade, "levels": counts, "skills": skills, "next_steps": next_steps}
+    return {"subject": subject, "grade": grade, "levels": counts, "skills": skills, "next_steps": next_steps}
 
 
 @router.get("/learning/progress")
 async def my_progress(
-    profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+    profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db), subject: str = "math"
 ) -> dict:
-    """The learner's skill map ("Progress and skill map" screen)."""
+    """The learner's skill map ("Progress and skill map" screen) for one subject."""
     rows = await mastery_rows(db, profile.id)
-    return _progress(rows, learner_grade(profile.grade, profile.birth_year))
+    return _progress(rows, learner_grade(profile.grade, profile.birth_year), subject_or_404(subject))
 
 
 @router.get("/parent/profiles/{profile_id}/progress")
 async def child_progress(
-    profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db)
+    profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db), subject: str = "math"
 ) -> dict:
     rows = await mastery_rows(db, profile.id)
-    return _progress(rows, learner_grade(profile.grade, profile.birth_year))
+    return _progress(rows, learner_grade(profile.grade, profile.birth_year), subject_or_404(subject))
 
 
 @router.post("/parent/profiles/{profile_id}/homework", status_code=201)
@@ -524,10 +539,12 @@ async def child_report(
     profile: Profile = Depends(parent_profile),
     db: AsyncSession = Depends(get_db),
     days: int = Query(default=7, ge=1, le=90),
+    subject: str = "math",
 ) -> dict:
-    """Weekly report (plan §4.6): strengths, weak skills with the questions that show it, the
-    likely root cause, next steps, time spent. "ready": false while there is too little data."""
-    graph = get_graph()
+    """Weekly report (plan §4.6): the totals over every subject, one line per subject, and for the
+    chosen subject the strengths, weak skills with the questions that show it, the likely root
+    cause and next steps. "ready": false while there is too little data in that subject."""
+    graph = get_graph(subject_or_404(subject))
     now = datetime.now(UTC)
     since = now - timedelta(days=days)
     grade = learner_grade(profile.grade, profile.birth_year)
@@ -539,7 +556,28 @@ async def child_report(
         )
     ).all()
     rows = await mastery_rows(db, profile.id)
-    first = [a for a in attempts if a.first_try]
+    all_first = [a for a in attempts if a.first_try]
+    subjects = []
+    for code in READY_SUBJECTS:
+        g = get_graph(code)
+        mine = [a for a in attempts if a.skill in g.by_code]
+        mine_first = [a for a in mine if a.first_try]
+        if mine:
+            subjects.append(
+                {
+                    "subject": code,
+                    "questions": len(mine_first),
+                    "answers": len(mine),
+                    "accuracy": round(sum(a.correct for a in mine_first) / len(mine_first), 2)
+                    if mine_first
+                    else None,
+                    "time_minutes": round(
+                        sum(min(a.time_ms or 0, MAX_TIME_PER_ATTEMPT_MS) for a in mine) / 60_000
+                    ),
+                    "skills": len({a.skill for a in mine}),
+                }
+            )
+    first = [a for a in all_first if a.skill in graph.by_code]
     ai_turns = await db.scalar(
         select(func.coalesce(func.sum(DailyUsage.full_turns + DailyUsage.saver_turns), 0)).where(
             DailyUsage.profile_id == profile.id, DailyUsage.day >= budget_day(since)
@@ -548,10 +586,12 @@ async def child_report(
     base = {
         "profile": {"id": profile.id, "display_name": profile.display_name},
         "period": {"from": since.isoformat(), "to": now.isoformat(), "days": days},
+        "subject": subject,
+        "subjects": subjects,
         "ready": len(first) >= REPORT_MIN_ATTEMPTS,
-        "questions": len(first),
+        "questions": len(all_first),
         "answers": len(attempts),
-        "accuracy": round(sum(a.correct for a in first) / len(first), 2) if first else None,
+        "accuracy": round(sum(a.correct for a in all_first) / len(all_first), 2) if all_first else None,
         "time_minutes": round(sum(min(a.time_ms or 0, MAX_TIME_PER_ATTEMPT_MS) for a in attempts) / 60_000),
         "ai_turns": int(ai_turns or 0),
     }
@@ -613,6 +653,6 @@ async def child_report(
         "skills_practiced": [skill_line(c) for c in practiced],
         "strengths": strengths,
         "weak": weak[:5],
-        "next_steps": _progress(rows, grade)["next_steps"],
+        "next_steps": _progress(rows, grade, subject)["next_steps"],
         "homework": {k: hw_status[k] for k in ("open", "overdue", "done")},
     }

@@ -1454,3 +1454,7 @@ def _(rng, d):
         number(key),
         {"answer_format": "Viết giá trị chính xác, ví dụ 7 hoặc √29."},
     )
+
+
+# Other subjects register into the same GENERATORS table (imported last: they use gen() and Draft).
+from app.learning import gen_physics  # noqa: E402, F401

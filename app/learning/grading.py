@@ -13,6 +13,8 @@ Kinds and their keys (item.answer):
 - pair        {"values": ["2", "-1"], "variables": ["x", "y"]}
 - inequality  {"problem": "3*x - 5 > 2*x + 1", "variable": "x"}
 - choice      {"index": 1}, with item.data["choices"]
+- quantity    {"value": "12.5", "unit": "m/s", "rel_tol"?, "abs_tol"?}  (physics: a number with its unit;
+               any unit of the same kind is accepted and converted, e.g. 45 km/h for 12,5 m/s)
 """
 
 import math
@@ -35,6 +37,7 @@ ANSWER_FORMAT = {
     "pair": "Viết dạng (x; y), ví dụ (2; -1).",
     "inequality": "Viết dạng x > 3 hoặc 1 < x < 3; nối hai khoảng bằng chữ «hoặc».",
     "choice": "Chọn một đáp án.",
+    "quantity": "Viết số kèm đơn vị, ví dụ 12,5 m/s hoặc 2,5.10^3 N.",
 }
 
 FORM_HINT = {
@@ -404,7 +407,87 @@ def _grade_choice(answer: dict, data: dict, response: str) -> dict:
     return _result(index == answer["index"], OK if index == answer["index"] else WRONG, "ok")
 
 
+_QTY = re.compile(
+    r"^(?P<num>[-+]?\s*(?:\d[\d\s.,]*|[.,]\d+)(?:\s*/\s*\d+)?"
+    r"(?:\s*\*\s*10\s*\^\s*\(?\s*[-+]?\d+\s*\)?)?(?:[eE][-+]?\d+)?)\s*(?P<unit>.*)$"
+)
+# A value off by exactly one of these factors is almost always a missed unit conversion.
+_CONVERSION_SLIPS = (3.6, 10, 60, 100, 1000, 3600, 10**6)
+
+
+def _numbers(num: str) -> list[sp.Expr]:
+    """A typed number, read every way a Vietnamese learner might mean it ("1.500" → 1500 or 1,5)."""
+    t = num.replace(" ", "")
+    t = re.sub(r"(\d)\.10\^", r"\1*10^", t)  # 2,5.10^3
+    t = re.sub(r"\^\(?([-+]?\d+)\)?", r"^(\1)", t)
+    readings = [_decimal_comma(t)]
+    if "," not in t and re.fullmatch(r"-?\d{1,3}(\.\d{3})+", t):
+        readings.insert(0, t.replace(".", ""))  # dot as thousands separator
+    values = []
+    for r in readings:
+        v = _expr(r)
+        if v.free_symbols:
+            raise Unreadable("the answer should be a number")
+        values.append(v)
+    return values
+
+
+def split_quantity(response: str) -> tuple[list[sp.Expr], str]:
+    t = _strip_name(normalize(response))
+    t = re.sub(r"(\d)\s*\.\s*10\s*\^", r"\1*10^", t)  # 2,5.10^3 (school notation for ×10³)
+    m = _QTY.match(t)
+    if not m:
+        raise Unreadable("expected a number followed by a unit")
+    return _numbers(m["num"].strip()), m["unit"].strip()
+
+
+def _grade_quantity(answer: dict, data: dict, response: str) -> dict:
+    from app.sci import units  # Pint loads its registry on first use; maths items never pay for it
+
+    key = float(key_value(answer["value"]))
+    key_unit = units.parse_unit(answer["unit"])
+    # Exact unless the question asks for rounding: then the generator sets abs_tol (half the last
+    # digit asked for) or rel_tol. The small default absorbs float noise from unit conversion.
+    tol = answer.get("rel_tol", 0.002)
+    abs_tol = answer.get("abs_tol", 0.0)
+
+    def close(v: float) -> bool:
+        return abs(v - key) <= max(abs(key) * tol, abs_tol, 1e-12)
+
+    values, unit_text = split_quantity(response)
+    floats = [float(v) for v in values]
+    if not unit_text:
+        if any(close(v) for v in floats):
+            return _result(False, f"Giá trị đúng rồi, nhưng thiếu đơn vị ({answer['unit']}).", "form", 0.5)
+        return _result(False, WRONG + f" Nhớ ghi cả đơn vị ({answer['unit']}) nhé.", "wrong")
+    try:
+        unit = units.parse_unit(unit_text)
+    except units.UnitError as e:
+        raise Unreadable(f"unknown unit {unit_text!r}") from e
+    if not units.same_dimension(unit, key_unit):
+        kind = units.dimension_name(answer["unit"])
+        return _result(
+            False,
+            f"Đơn vị chưa đúng: đáp án là {kind}, đo bằng {answer['unit']} hoặc đơn vị cùng loại.",
+            "units",
+        )
+    converted = [units.convert(v, unit, key_unit) for v in floats]
+    if any(close(v) for v in converted):
+        return _result(True, OK, "ok")
+    for v in converted:
+        if key and v:
+            ratio = abs(v / key)
+            if any(abs(ratio - f) <= f * tol or abs(ratio * f - 1) <= tol for f in _CONVERSION_SLIPS):
+                return _result(
+                    False,
+                    WRONG + " Có vẻ bạn chưa đổi đơn vị đúng: kiểm tra lại bước đổi đơn vị nhé.",
+                    "units",
+                )
+    return _result(False, WRONG, "wrong")
+
+
 _GRADERS = {
+    "quantity": _grade_quantity,
     "number": _grade_number,
     "expression": _grade_expression,
     "set": _grade_set,

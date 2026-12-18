@@ -16,6 +16,7 @@ from app.chat.budget import get_budget, record_turn
 from app.config import get_settings
 from app.db.models import AuthSession, Conversation, Item, Message, Profile
 from app.db.session import get_db, sessionmaker
+from app.learning.skills import READY_SUBJECTS
 from app.learning.tutor_context import linked_item_lines, weak_skill_lines
 from app.llm.base import LLMError
 from app.llm.routing import choose_model, get_provider
@@ -176,7 +177,7 @@ async def send_message(
 
     age = datetime.now(UTC).year - profile.birth_year
     model = choose_model(subject=conv.subject, text=body.text, tier=tier, age=age)
-    extra = await weak_skill_lines(db, profile.id) if conv.subject == "math" else []
+    extra = await weak_skill_lines(db, profile.id, conv.subject) if conv.subject in READY_SUBJECTS else []
     if conv.item_id:
         item = await db.get(Item, conv.item_id)
         if item is not None:

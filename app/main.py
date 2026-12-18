@@ -10,7 +10,7 @@ from app.config import get_settings
 from app.db.models import Base
 from app.db.session import get_engine
 from app.learning.routes import router as learning_router
-from app.learning.skills import get_graph
+from app.learning.skills import check_all
 from app.sci import runner
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    get_graph()  # fail fast on a broken skill graph or a missing generator
+    check_all()  # fail fast on a broken skill graph or a missing generator, for every subject
     if get_settings().env != "prod":
         # Development and tests create tables directly; production runs `alembic upgrade head`.
         async with get_engine().begin() as conn:

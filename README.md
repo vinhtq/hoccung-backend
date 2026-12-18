@@ -1,6 +1,6 @@
 # Học cùng — backend
 
-FastAPI API for hoccung.com: magic-link login, family and learner profiles, the AI tutor chat (OpenAI Responses API, streamed over SSE), SymPy checks for maths, the daily AI-turn budget, and maths practice: generated questions graded by SymPy, homework, mastery and the parent report.
+FastAPI API for hoccung.com: magic-link login, family and learner profiles, the AI tutor chat (OpenAI Responses API, streamed over SSE), SymPy checks for maths, the daily AI-turn budget, and practice for maths and physics: generated questions graded by SymPy (and Pint for physics units), homework, mastery and the parent report.
 
 ## Run locally
 
@@ -43,7 +43,8 @@ The container runs `alembic upgrade head`, then uvicorn on 127.0.0.1:8000. `../h
 | `app/orchestrator/` | System prompt, tools (`sympy_tool`, `safety_flag`), the tool loop |
 | `app/llm/` | Provider interface, OpenAI and fake providers, model routing |
 | `app/sci/` | Safe SymPy parsing, run in a process pool with a 5 s limit |
-| `app/learning/` | Maths practice (plan §4.5–4.6): `generators.py` (one per skill, SymPy computes every key and each question is self-checked), `grading.py` (numbers, expressions with required form, solution sets, pairs, inequalities, first wrong step), `mastery.py` (BKT + FSRS review), `select.py` (60% weak / 30% current / 10% review), `routes.py` |
+| `app/learning/` | Practice (plan §4.5–4.6): `skills.py` (`READY_SUBJECTS`, one skill graph per subject), `generators.py` (maths, one per skill, SymPy computes every key and each question is self-checked), `gen_physics.py` (physics, same contract), `grading.py` (numbers, expressions with required form, solution sets, pairs, inequalities, quantities with units, first wrong step), `mastery.py` (BKT + FSRS review), `select.py` (60% weak / 30% current / 10% review), `routes.py`, `review_export.py` (teacher review packs) |
+| `app/sci/units.py` | Physics units with Pint: reads what learners type (decimal comma, 2,5.10^3, giờ/phút/giây, Ω, µ, °C, J/kg.K) |
 | `app/evals/` | Maths accuracy eval (see below) |
 | `app/admin/` | Overview, reported answers, question review queue (admin only) |
 
@@ -51,16 +52,25 @@ The container runs `alembic upgrade head`, then uvicorn on 127.0.0.1:8000. `../h
 
 | Route | What it does |
 |---|---|
-| `GET /v1/learning/skills` | The maths skill graph (grades 1–12) |
-| `POST /v1/practice/next` `{skill?}` | A new question; without `skill` the learner model picks |
+| `GET /v1/learning/skills?subject=math\|physics` | A subject's skill graph (maths 1–12, physics 6–12); other subjects 404 `subject_not_ready` |
+| `POST /v1/practice/next` `{subject?, skill?}` | A new question; without `skill` the learner model picks within `subject` (default maths) |
 | `POST /v1/items/{id}/attempts` `{answer, steps?, time_ms?}` | Grade an answer. Unreadable answers return `status: invalid` and don't count. Only the first try moves mastery. Practice shows the answer after 3 wrong tries; homework only once solved |
 | `POST /v1/items/{id}/ask` | Open a tutor chat about this question. The tutor sees the question, the learner's answers and the grader's feedback; it only gets the answer key once the learner has seen it |
 | `POST /v1/items/{id}/report` | "This question is wrong": hidden until an admin checks it |
-| `POST/GET /v1/homework`, `GET /v1/homework/{id}` | Homework sets for the active learner |
-| `GET /v1/learning/progress` | Skill map with levels and next steps |
-| `GET /v1/parent/profiles/{id}/progress`, `…/report?days=7`, `POST …/homework` | Parent area (no learner active on the device) |
+| `POST/GET /v1/homework` `{subject?, skill?, count?}`, `GET /v1/homework/{id}` | Homework sets for the active learner (one subject per set; a `skill` decides the subject) |
+| `GET /v1/learning/progress?subject=` | Skill map with levels and next steps for one subject |
+| `GET /v1/parent/profiles/{id}/progress?subject=`, `…/report?days=7&subject=`, `POST …/homework` | Parent area (no learner active on the device). The report has totals over all subjects, one line per subject (`subjects`), and skill details for `subject` |
 
 Practice uses no AI turns, so it stays open when the day's turns run out. An expired trial or a paused plan blocks new questions and answers (402 `plan_inactive`); progress and reports stay readable.
+
+## Teacher review packs
+
+Every subject's skills and sample questions go to `hoccung-content/review/<subject>.md` (to read) and `.csv` (to annotate in Excel / Google Sheets). Re-run after changing a skill or a generator:
+
+```bash
+uv run python -m app.learning.review_export            # all ready subjects
+uv run python -m app.learning.review_export physics
+```
 
 ## Maths eval
 

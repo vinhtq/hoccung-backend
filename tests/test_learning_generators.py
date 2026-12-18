@@ -3,14 +3,17 @@ import pytest
 from app.db.models import Mastery
 from app.learning.generators import GENERATORS, generate
 from app.learning.select import homework_picks, learner_grade, pools
-from app.learning.skills import Skill, SkillGraph, get_graph
+from app.learning.skills import READY_SUBJECTS, Skill, SkillGraph, check_all, get_graph
 
 GRAPH = get_graph()
 
 
 def test_every_skill_has_a_generator_and_the_graph_is_valid():
-    assert {s.code for s in GRAPH.skills} == set(GENERATORS)
+    check_all()
+    codes = {s.code for subject in READY_SUBJECTS for s in get_graph(subject).skills}
+    assert codes == set(GENERATORS)
     assert {s.grade for s in GRAPH.skills} == set(range(1, 13))
+    assert {s.grade for s in get_graph("physics").skills} == set(range(6, 13))
 
 
 def test_graph_rejects_cycles_and_unknown_prerequisites():

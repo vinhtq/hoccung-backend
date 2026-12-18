@@ -12,14 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AssignmentItem, Attempt, Item, Mastery
 from app.learning import mastery as mm
-from app.learning.skills import get_graph
+from app.learning.skills import find_skill, get_graph
 
 WEAK_SKILLS_SHOWN = 3
 ANSWERS_SHOWN = 3
 
 
-async def weak_skill_lines(db: AsyncSession, profile_id: str) -> list[str]:
-    graph = get_graph()
+async def weak_skill_lines(db: AsyncSession, profile_id: str, subject: str = "math") -> list[str]:
+    graph = get_graph(subject)
     rows = (await db.scalars(select(Mastery).where(Mastery.profile_id == profile_id))).all()
     weak = sorted(
         (m for m in rows if mm.level(m) == "weak" and m.skill in graph.by_code), key=lambda m: m.p_known
@@ -29,8 +29,7 @@ async def weak_skill_lines(db: AsyncSession, profile_id: str) -> list[str]:
 
 
 async def linked_item_lines(db: AsyncSession, item: Item, profile_id: str) -> list[str]:
-    graph = get_graph()
-    skill = graph.get(item.skill)
+    skill = find_skill(item.skill)
     attempts = (
         await db.scalars(
             select(Attempt)
