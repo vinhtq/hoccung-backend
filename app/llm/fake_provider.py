@@ -2,6 +2,8 @@
 
 If the learner's message contains an equation or the word "giải", it first asks for a SymPy
 call, then answers with the tool result. Otherwise it replies with a short canned hint.
+Asked for JSON (writing feedback), it fills the schema with fixed text: every point "gan_dat",
+and one spelling fix when the learner wrote "sinh nhựt".
 """
 
 import json
@@ -31,8 +33,13 @@ class FakeProvider:
         previous_response_id: str | None = None,
         tool_outputs: list[ToolOutput] | None = None,
         cache_key: str | None = None,
+        json_schema: dict | None = None,
     ) -> AsyncIterator[StepEvent]:
         usage = Usage(input=len(instructions) // 4 + 50, cached=len(instructions) // 4, output=40)
+        if json_schema:
+            text = json.dumps(_fake_json(json_schema["schema"], input_items or []), ensure_ascii=False)
+            yield StepDone(response_id=self._id(), text=text, usage=usage)
+            return
         if previous_response_id and tool_outputs:
             result = tool_outputs[0].output
             text = f"Mình đã kiểm tra bằng SymPy: {result}. Bạn thử giải thích lại bước cuối cho mình nhé?"
@@ -67,3 +74,24 @@ class FakeProvider:
         for word in text.split(" "):
             yield TextDelta(word + " ")
         yield StepDone(response_id=self._id(), text=text, usage=usage)
+
+
+def _fake_json(schema: dict, input_items: list[dict]) -> dict:
+    """Writing feedback in the shape of `schema` (see app.learning.writing.feedback_schema)."""
+    ids = schema["properties"]["criteria"]["items"]["properties"]["id"]["enum"]
+    text = " ".join(str(i.get("content", "")) for i in input_items)
+    spelling = [{"wrong": "sinh nhựt", "right": "sinh nhật"}] if "sinh nhựt" in text else []
+    return {
+        "criteria": [
+            {
+                "id": i,
+                "level": "gan_dat",
+                "comment": "Bạn đã có ý đúng hướng, phần này còn có thể rõ hơn.",
+                "question": "Bạn có thể thêm một chi tiết cụ thể cho ý này không?",
+            }
+            for i in ids
+        ],
+        "strength": "Bạn viết đúng chủ đề và câu văn dễ hiểu.",
+        "next_step": "Thử thêm một ví dụ cụ thể từ trải nghiệm của bạn.",
+        "spelling": spelling,
+    }

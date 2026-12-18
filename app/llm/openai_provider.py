@@ -36,6 +36,7 @@ class OpenAIProvider:
         previous_response_id: str | None = None,
         tool_outputs: list[ToolOutput] | None = None,
         cache_key: str | None = None,
+        json_schema: dict | None = None,
     ) -> AsyncIterator[StepEvent]:
         kwargs: dict = {
             "model": model.id,
@@ -47,6 +48,15 @@ class OpenAIProvider:
         }
         if cache_key:
             kwargs["prompt_cache_key"] = cache_key
+        if json_schema:
+            kwargs["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": json_schema["name"],
+                    "schema": json_schema["schema"],
+                    "strict": True,
+                }
+            }
         if model.effort:
             kwargs["reasoning"] = {"effort": model.effort}
         if previous_response_id:

@@ -82,7 +82,11 @@ class Provider(Protocol):
         previous_response_id: str | None = None,
         tool_outputs: list[ToolOutput] | None = None,
         cache_key: str | None = None,
+        json_schema: dict | None = None,
     ) -> AsyncIterator[StepEvent]:
         """Stream one model call. Either `input_items` (first step) or
-        `previous_response_id` + `tool_outputs` (a tool round trip) is given."""
+        `previous_response_id` + `tool_outputs` (a tool round trip) is given.
+
+        `json_schema` ({"name", "schema"}): the reply must be JSON matching this strict schema
+        (used for writing feedback); the text of StepDone is that JSON."""
         ...

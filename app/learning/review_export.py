@@ -68,8 +68,10 @@ LITERATURE_RULES = """\
 - **Chấm:** câu trắc nghiệm có 4 phương án (một số câu 2–3 phương án), thứ tự phương án được xáo. Câu tự viết
   (ví dụ viết từ trái nghĩa) chấp nhận mọi đáp án trong danh sách, không phân biệt chữ hoa, dấu câu; viết đúng
   từ nhưng sai dấu thanh được nửa điểm và được nhắc chính tả.
-- **Viết đoạn, viết bài:** chưa có trong phần luyện tập này (sẽ có nhận xét theo tiêu chí, không chấm điểm
-  mức độ nắm vững).
+- **Luyện viết (viết đoạn, viết bài):** học sinh tự viết theo đề ở cuối file này; AI nhận xét theo 4 điểm của
+  bảng kiểm (ý, bố cục, dẫn chứng, diễn đạt) với ba mức Đạt / Gần đạt / Chưa đạt, kèm câu hỏi gợi ý và tối đa
+  5 lỗi chính tả. AI được dặn không viết hộ, không đưa đoạn mẫu; nhận xét không phải điểm số và không tính vào
+  mức độ nắm vững kỹ năng. Xin thầy cô xem đề, khoảng số chữ và câu hỏi của từng bảng kiểm.
 """
 
 SUBJECT_RULES = {"physics": PHYSICS_RULES, "chemistry": CHEMISTRY_RULES, "literature": LITERATURE_RULES}
@@ -178,6 +180,8 @@ def export(subject: str) -> tuple[str, str]:
                         }
                     )
             md.append("")
+    if subject == "literature":
+        md += writing_section()
     md_path = out / f"{subject}.md"
     csv_path = out / f"{subject}.csv"
     md_path.write_text("\n".join(md), encoding="utf-8", newline="\n")
@@ -186,6 +190,32 @@ def export(subject: str) -> tuple[str, str]:
         w.writeheader()
         w.writerows(rows)
     return str(md_path), str(csv_path)
+
+
+def writing_section() -> list[str]:
+    """Ngữ văn writing practice: the checklists and the tasks, for teachers to review."""
+    import yaml
+
+    from app.learning.writing import tasks
+
+    path = get_settings().content_dir / "literature" / "writing_tasks.yaml"
+    checklists = yaml.safe_load(path.read_text(encoding="utf-8"))["checklists"]
+    form = {"doan_van": "Đoạn văn", "bai_van": "Bài văn"}
+    md = ["## Luyện viết", "", "### Bảng kiểm (AI nhận xét theo các câu hỏi này)", ""]
+    for name, points in checklists.items():
+        md += [f"**{name}**", ""]
+        md += [f"{i}. {p['name']}: {p['ask']}" for i, p in enumerate(points, 1)] + [""]
+    md += [
+        "### Đề viết",
+        "",
+        "| Lớp | Dạng | Bảng kiểm | Số chữ | Đề | Văn bản |",
+        "|---|---|---|---|---|---|",
+    ]
+    for t in tasks().values():
+        g = f"{t.grades[0]}" if t.grades[0] == t.grades[1] else f"{t.grades[0]}–{t.grades[1]}"
+        words = f"{t.words[0]}–{t.words[1]}"
+        md.append(f"| {g} | {form[t.form]} | {t.type} | {words} | {t.prompt} | {t.passage or ''} |")
+    return md + [""]
 
 
 def main(argv: list[str]) -> None:

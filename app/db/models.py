@@ -246,3 +246,32 @@ class DailyUsage(Base):
     full_turns: Mapped[int] = mapped_column(Integer, default=0)
     saver_turns: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+class Writing(Base):
+    """One version of a Ngữ văn writing task and the AI feedback on it (luyện viết).
+
+    A revision is a new row with `parent_id` set to the version it improves. Writing does not
+    count toward skill mastery: the feedback is a checklist, not a mark.
+    """
+
+    __tablename__ = "writings"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    # id from hoccung-content/literature/writing_tasks.yaml
+    task_id: Mapped[str] = mapped_column(String(48), index=True)
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("writings.id"))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    text: Mapped[str] = mapped_column(Text)
+    word_count: Mapped[int] = mapped_column(Integer)
+    # Checks made without AI: words, paragraphs
+    checks: Mapped[dict] = mapped_column(JSON, default=dict)
+    # {criteria: [{id, level, comment, question}], strength, next_step, spelling: [{wrong, right}]}
+    feedback: Mapped[dict] = mapped_column(JSON, default=dict)
+    tier: Mapped[str | None] = mapped_column(String(8))
+    model: Mapped[str | None] = mapped_column(String(64))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    reported_wrong: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)

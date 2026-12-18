@@ -44,6 +44,7 @@ The container runs `alembic upgrade head`, then uvicorn on 127.0.0.1:8000. `../h
 | `app/llm/` | Provider interface, OpenAI and fake providers, model routing |
 | `app/sci/` | Safe SymPy parsing, run in a process pool with a 5 s limit |
 | `app/learning/` | Practice (plan §4.5–4.6): `skills.py` (`READY_SUBJECTS`, one skill graph per subject), `generators.py` (maths, one per skill, SymPy computes every key and each question is self-checked), `gen_physics.py`, `gen_chemistry.py` and `gen_literature.py` (same contract; Ngữ văn builds questions from the passages, word lists and question bank in `hoccung-content/literature/`), `grading.py` (numbers, expressions with required form, solution sets, pairs, inequalities, quantities with units, `text` answers for Ngữ văn (accents required; the same word without accents gets a spelling hint), first wrong step), `mastery.py` (BKT + FSRS review), `select.py` (60% weak / 30% current / 10% review), `routes.py`, `review_export.py` (teacher review packs) |
+| `app/learning/writing.py` | Ngữ văn writing practice (luyện viết): tasks from `hoccung-content/literature/writing_tasks.yaml`, free checks (word and paragraph count), then AI feedback against the task's checklist (one AI turn; strict JSON, validated and length-capped so it cannot hand back an essay; retried once, not charged on failure). Never counts toward mastery. Prompt: `app/orchestrator/prompts/writing.md` |
 | `app/sci/units.py` | Units with Pint for physics and chemistry: reads what learners type (decimal comma, 2,5.10^3, giờ/phút/giây, Ω, µ, °C, J/kg.K, mol/L, M, %, nguyên tử/phân tử as particles) |
 | `app/evals/` | Maths accuracy eval (see below) |
 | `app/admin/` | Overview, reported answers, question review queue (admin only) |
@@ -53,6 +54,7 @@ The container runs `alembic upgrade head`, then uvicorn on 127.0.0.1:8000. `../h
 | Route | What it does |
 |---|---|
 | `GET /v1/learning/skills?subject=math\|physics\|chemistry\|literature` | A subject's skill graph (maths 1–12, physics 6–12, chemistry 7–12, Ngữ văn 2–12); other subjects 404 `subject_not_ready` |
+| `GET /v1/writing/tasks`, `POST /v1/writing`, `GET /v1/writing?task_id=`, `GET /v1/writing/{id}`, `POST /v1/writing/{id}/report` | Ngữ văn writing practice: tasks for the learner's grade (`?all_grades=true` for all), submit a text or a revision (`parent_id`) for feedback (one AI turn; `422 writing_too_short` before any turn is spent), versions, "the feedback is wrong" |
 | `POST /v1/practice/next` `{subject?, skill?}` | A new question; without `skill` the learner model picks within `subject` (default maths) |
 | `POST /v1/items/{id}/attempts` `{answer, steps?, time_ms?}` | Grade an answer. Unreadable answers return `status: invalid` and don't count. Only the first try moves mastery. Practice shows the answer after 3 wrong tries; homework only once solved |
 | `POST /v1/items/{id}/ask` | Open a tutor chat about this question. The tutor sees the question, the learner's answers and the grader's feedback; it only gets the answer key once the learner has seen it |

@@ -11,6 +11,8 @@ from app.db.models import Base
 from app.db.session import get_engine
 from app.learning.routes import router as learning_router
 from app.learning.skills import check_all
+from app.learning.writing import check_tasks
+from app.learning.writing import router as writing_router
 from app.sci import runner
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -19,6 +21,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     check_all()  # fail fast on a broken skill graph or a missing generator, for every subject
+    check_tasks()  # and on a broken Ngữ văn writing task
     if get_settings().env != "prod":
         # Development and tests create tables directly; production runs `alembic upgrade head`.
         async with get_engine().begin() as conn:
@@ -31,6 +34,7 @@ app = FastAPI(title="Học cùng API", version="0.1.0", lifespan=lifespan)
 app.include_router(account_router)
 app.include_router(chat_router)
 app.include_router(learning_router)
+app.include_router(writing_router)
 app.include_router(admin_router)
 
 

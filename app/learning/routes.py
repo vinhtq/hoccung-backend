@@ -538,6 +538,38 @@ async def _homework_with_attempts_one(db: AsyncSession, homework_id: str) -> dic
     return homework_summary(hw, list(attempts))
 
 
+async def _writing_lines(db: AsyncSession, profile_id: str, since: datetime) -> list[dict]:
+    """Ngữ văn writing in the period: what was written and how each checklist point went.
+    The text itself stays with the learner; parents see the task and the feedback levels."""
+    from app.db.models import Writing
+    from app.learning.writing import tasks  # imports this module: keep the import local
+
+    rows = await db.scalars(
+        select(Writing)
+        .where(Writing.profile_id == profile_id, Writing.created_at >= since)
+        .order_by(Writing.created_at.desc())
+        .limit(20)
+    )
+    out = []
+    for w in rows:
+        task = tasks().get(w.task_id)
+        names = {c["id"]: c["name"] for c in task.checklist} if task else {}
+        out.append(
+            {
+                "task_id": w.task_id,
+                "title": task.title if task else w.task_id,
+                "version": w.version,
+                "words": w.word_count,
+                "levels": [
+                    {"name": names.get(c["id"], c["id"]), "level": c["level"]}
+                    for c in w.feedback.get("criteria", [])
+                ],
+                "created_at": w.created_at.isoformat(),
+            }
+        )
+    return out
+
+
 @router.get("/parent/profiles/{profile_id}/report")
 async def child_report(
     profile: Profile = Depends(parent_profile),
@@ -598,6 +630,7 @@ async def child_report(
         "accuracy": round(sum(a.correct for a in all_first) / len(all_first), 2) if all_first else None,
         "time_minutes": round(sum(min(a.time_ms or 0, MAX_TIME_PER_ATTEMPT_MS) for a in attempts) / 60_000),
         "ai_turns": int(ai_turns or 0),
+        "writings": await _writing_lines(db, profile.id, since),
     }
 
     by_skill: dict[str, list[Attempt]] = defaultdict(list)
