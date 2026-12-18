@@ -70,7 +70,7 @@ class SkillGraph:
 
 
 # Subjects with a practice pack (curriculum + generators). Chat works for every subject.
-READY_SUBJECTS = ("math", "physics", "chemistry")
+READY_SUBJECTS = ("math", "physics", "chemistry", "literature")
 
 
 @lru_cache
@@ -93,7 +93,7 @@ def get_graph(subject: str = "math") -> SkillGraph:
 
 
 def find_skill(code: str) -> Skill | None:
-    """A skill of any ready subject (codes are unique across subjects: m…, p…, c…)."""
+    """A skill of any ready subject (codes are unique across subjects: m…, p…, c…, v…)."""
     for subject in READY_SUBJECTS:
         skill = get_graph(subject).get(code)
         if skill is not None:

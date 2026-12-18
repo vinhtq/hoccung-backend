@@ -59,6 +59,27 @@ CHEMISTRY_RULES = """\
   K_C, điện phân).
 """
 
+LITERATURE_RULES = """\
+- **Nguồn câu hỏi (Ngữ văn):** khi học sinh làm bài, không có câu nào do AI viết ra. Câu hỏi được ghép từ
+  các danh sách soạn sẵn trong `hoccung-content/literature/` (từ ngữ, câu ví dụ, thành ngữ, tục ngữ, yếu tố
+  Hán Việt, văn bản đọc hiểu, câu hỏi đọc hiểu). Các danh sách này là **bản nháp đầu, soạn với sự hỗ trợ của
+  AI**, chưa được giáo viên duyệt. Một mục sai sẽ làm sai nhiều câu: xin thầy cô xem cả các file danh sách,
+  không chỉ câu mẫu dưới đây. Thể thơ được tính từ số dòng và số chữ mỗi dòng.
+- **Chấm:** câu trắc nghiệm có 4 phương án (một số câu 2–3 phương án), thứ tự phương án được xáo. Câu tự viết
+  (ví dụ viết từ trái nghĩa) chấp nhận mọi đáp án trong danh sách, không phân biệt chữ hoa, dấu câu; viết đúng
+  từ nhưng sai dấu thanh được nửa điểm và được nhắc chính tả.
+- **Viết đoạn, viết bài:** chưa có trong phần luyện tập này (sẽ có nhận xét theo tiêu chí, không chấm điểm
+  mức độ nắm vững).
+"""
+
+SUBJECT_RULES = {"physics": PHYSICS_RULES, "chemistry": CHEMISTRY_RULES, "literature": LITERATURE_RULES}
+
+ORIGIN = {
+    "bien_soan": "Học cùng biên soạn",
+    "dan_gian": "văn học dân gian",
+    "van_ban_goc": "văn bản gốc, **cần đối chiếu với SGK / bản in chuẩn**",
+}
+
 ASK_TEACHER = """\
 ## Thầy cô xem giúp
 
@@ -98,10 +119,18 @@ def export(subject: str) -> tuple[str, str]:
             f_review=FOCUS_MIX["review"],
         ),
     ]
-    extra = {"physics": PHYSICS_RULES, "chemistry": CHEMISTRY_RULES}.get(subject)
+    extra = SUBJECT_RULES.get(subject)
     if extra:
         md[-1] = md[-1].rstrip("\n")
         md.append(extra)
+    if subject == "literature":
+        from app.learning.gen_literature import content
+
+        md += ["## Văn bản đọc hiểu", ""]
+        for pid, p in content()["passages"].items():
+            md += [f"### {p['title']} · {p['author']}", "", f"Mã `{pid}` · Nguồn: {ORIGIN[p['origin']]}", ""]
+            lines = p["text"].strip().splitlines()
+            md += [f"> {ln}  " if ln.strip() else ">" for ln in lines] + [""]
     rows = []
     for grade in sorted(by_grade):
         md += [f"## Lớp {grade}", ""]
@@ -119,9 +148,13 @@ def export(subject: str) -> tuple[str, str]:
             for d in (1, 2, 3):
                 for seed in SEEDS:
                     q = generate(s.code, d, seed)
-                    formula = q["data"].get("formula", "")
+                    formula = q["data"].get("formula") or q["answer"].get("explain", "")
                     answer = q["answer"]["display"]
                     question = q["prompt"]
+                    if q["data"].get("passage"):
+                        question = f"[Văn bản: {q['data']['passage']['title']}] " + question
+                    if q["kind"] == "text":
+                        answer = " / ".join(q["answer"]["accept"])
                     if q["kind"] == "choice":
                         choices = q["data"]["choices"]
                         answer = choices[q["answer"]["index"]]

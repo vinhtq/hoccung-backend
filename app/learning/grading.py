@@ -15,10 +15,13 @@ Kinds and their keys (item.answer):
 - choice      {"index": 1}, with item.data["choices"]
 - quantity    {"value": "12.5", "unit": "m/s", "rel_tol"?, "abs_tol"?}  (physics: a number with its unit;
                any unit of the same kind is accepted and converted, e.g. 45 km/h for 12,5 m/s)
+- text        {"accept": ["thấp"]}  (Ngữ văn: a short typed word or phrase; case, spacing and
+               punctuation ignored; the right words with wrong accents get half credit)
 """
 
 import math
 import re
+import unicodedata
 
 import sympy as sp
 
@@ -38,6 +41,7 @@ ANSWER_FORMAT = {
     "inequality": "Viết dạng x > 3 hoặc 1 < x < 3; nối hai khoảng bằng chữ «hoặc».",
     "choice": "Chọn một đáp án.",
     "quantity": "Viết số kèm đơn vị, ví dụ 12,5 m/s hoặc 2,5.10^3 N.",
+    "text": "Viết một từ hoặc cụm từ, có dấu đầy đủ.",
 }
 
 FORM_HINT = {
@@ -486,7 +490,35 @@ def _grade_quantity(answer: dict, data: dict, response: str) -> dict:
     return _result(False, WRONG, "wrong")
 
 
+def _plain(t: str) -> str:
+    t = unicodedata.normalize("NFC", t).lower()
+    t = re.sub(r"[^\w\s]", " ", t)
+    return " ".join(t.split())
+
+
+def _no_accents(t: str) -> str:
+    t = unicodedata.normalize("NFD", t.replace("đ", "d"))
+    return "".join(ch for ch in t if not unicodedata.combining(ch))
+
+
+def _grade_text(answer: dict, data: dict, response: str) -> dict:
+    said = _plain(response)
+    if not said:
+        raise Unreadable("empty answer")
+    if len(said) > 120:
+        raise Unreadable("answer too long for a short-answer question")
+    accept = [_plain(a) for a in answer["accept"]]
+    if said in accept:
+        return _result(True, OK, "ok")
+    bare = _no_accents(said)
+    for a, shown in zip(accept, answer["accept"], strict=True):
+        if bare == _no_accents(a):
+            return _result(False, f"Đúng từ rồi nhưng sai chính tả: viết đúng là «{shown}».", "form", 0.5)
+    return _result(False, WRONG, "wrong")
+
+
 _GRADERS = {
+    "text": _grade_text,
     "quantity": _grade_quantity,
     "number": _grade_number,
     "expression": _grade_expression,

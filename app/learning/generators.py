@@ -1457,4 +1457,4 @@ def _(rng, d):
 
 
 # Other subjects register into the same GENERATORS table (imported last: they use gen() and Draft).
-from app.learning import gen_chemistry, gen_physics  # noqa: E402, F401
+from app.learning import gen_chemistry, gen_literature, gen_physics  # noqa: E402, F401

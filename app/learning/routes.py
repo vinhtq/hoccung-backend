@@ -95,7 +95,10 @@ def skill_or_404(code: str) -> Skill:
 
 
 def solution(item: Item) -> dict:
-    return {"display": item.answer.get("display"), "tex": item.answer.get("tex")}
+    out = {"display": item.answer.get("display"), "tex": item.answer.get("tex")}
+    if item.answer.get("explain"):
+        out["explain"] = item.answer["explain"]  # Ngữ văn: why this answer is right
+    return out
 
 
 def item_out(item: Item, state: dict | None = None) -> dict:
@@ -110,6 +113,7 @@ def item_out(item: Item, state: dict | None = None) -> dict:
         "choices": item.data.get("choices"),
         "answer_format": item.data.get("answer_format"),
         "units": item.data.get("units"),
+        "passage": item.data.get("passage"),  # Ngữ văn: the text the question is about
         "steps": bool(item.data.get("steps")),
         "difficulty": item.difficulty,
     }
