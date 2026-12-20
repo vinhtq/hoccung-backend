@@ -113,6 +113,6 @@ async def current_profile(
     if not session.profile_id:
         raise HTTPException(409, "no_active_profile")
     profile = await db.get(Profile, session.profile_id)
-    if profile is None or profile.family_id != session.user.family_id:
+    if profile is None or profile.deleted_at or profile.family_id != session.user.family_id:
         raise HTTPException(403, "profile_not_in_family")
     return profile

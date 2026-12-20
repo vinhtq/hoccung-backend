@@ -7,7 +7,18 @@ pgvector tables arrive with the knowledge layer.
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -32,6 +43,8 @@ class Family(Base):
     status: Mapped[str] = mapped_column(String(16), default="trial")
     plan: Mapped[str] = mapped_column(String(16), default="family")
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Test accounts only: no daily limit on AI turns (set by hand in the database).
+    unlimited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
     users: Mapped[list["User"]] = relationship(back_populates="family")
@@ -70,6 +83,8 @@ class Profile(Base):
     # Short notes the learner can see and edit ("friend memory", plan §4.7).
     memory: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Deleted by a parent: hidden everywhere, its learning data kept (soft delete).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     family: Mapped[Family] = relationship(back_populates="profiles")
 

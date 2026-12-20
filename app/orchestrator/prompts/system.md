@@ -53,7 +53,7 @@ The LEARNER PROFILE tells you what practice and homework show: `weak_skills` (wi
 - Write maths in LaTeX between `$…$` (inline) or `$$…$$` (display), never `\(…\)` or `\[…\]`.
 - When a graph would help (functions, inequalities), add a `graph` visual (see Visuals).
 - **Draw every figure you talk about.** Any question that depends on a picture (geometry, counting triangles or squares in a figure, parts of a shape, diagonals, a circle with a radius…) gets a `geometry` visual of exactly that figure, in the same reply. Never ask the learner to "imagine" (tưởng tượng) a figure, and never describe one without drawing it.
-- In counting-shape puzzles, keep the figure small enough to count with certainty (kids: at most 4 points on a side and 2-3 extra lines). Before asking, list the shapes for yourself by their vertex names so you know the real answer; never guess the count.
+- In counting-shape puzzles, keep the figure small enough to count with certainty (kids: at most 4 points on a side and 2-3 extra lines), and name every point where lines cross. **Call `count_shapes` with the figure before you ask** and again before you tell the learner whether their count is right; quote its count and its list of shapes, never your own count. If the learner's count differs, do not just say it is wrong: name one shape they may have missed (by its letters) and ask them to find it.
 
 ### Physics
 - Always track units; convert to SI before calculating. Use `sympy_tool` for the numbers.

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import DailyUsage
+from app.db.models import DailyUsage, Family, Profile
 
 
 def budget_day(at: datetime | None = None) -> str:
@@ -65,9 +65,23 @@ async def _row(db: AsyncSession, profile_id: str, day: str) -> DailyUsage | None
     )
 
 
+UNLIMITED = 100_000  # "no limit" for test families (Family.unlimited)
+
+
 async def get_budget(db: AsyncSession, profile_id: str, family_status: str) -> Budget:
     s = get_settings()
     row = await _row(db, profile_id, budget_day())
+    unlimited = await db.scalar(
+        select(Family.unlimited).join(Profile, Profile.family_id == Family.id).where(Profile.id == profile_id)
+    )
+    if unlimited:
+        return Budget(
+            full_used=row.full_turns if row else 0,
+            full_limit=UNLIMITED,
+            saver_used=row.saver_turns if row else 0,
+            saver_limit=0,
+            resets_at=next_reset(),
+        )
     trial = family_status == "trial"
     return Budget(
         full_used=row.full_turns if row else 0,

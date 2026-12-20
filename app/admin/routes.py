@@ -21,7 +21,7 @@ async def overview(db: AsyncSession = Depends(get_db)) -> dict:
     s = get_settings()
     today = budget_day()
     families = await db.scalar(select(func.count()).select_from(Family))
-    learners = await db.scalar(select(func.count()).select_from(Profile))
+    learners = await db.scalar(select(func.count()).select_from(Profile).where(Profile.deleted_at.is_(None)))
     parents = await db.scalar(select(func.count()).select_from(User))
     turns, cost = (
         await db.execute(

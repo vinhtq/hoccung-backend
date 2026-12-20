@@ -69,7 +69,7 @@ async def parent_profile(
     if session.profile_id:
         raise HTTPException(403, "parent_area_only")
     profile = await db.get(Profile, profile_id)
-    if profile is None or profile.family_id != session.user.family_id:
+    if profile is None or profile.deleted_at or profile.family_id != session.user.family_id:
         raise HTTPException(404, "profile_not_found")
     return profile
 

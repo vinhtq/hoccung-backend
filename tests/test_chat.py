@@ -67,3 +67,20 @@ async def test_other_learner_cannot_read_conversation(client):
     other = await client.post("/v1/profiles", json={"display_name": "Lan", "birth_year": 2015})
     await client.post(f"/v1/profiles/{other.json()['id']}/activate")
     assert (await client.get(f"/v1/conversations/{conv}")).status_code == 404
+
+
+async def test_unlimited_test_family_has_no_daily_limit(client):
+    from sqlalchemy import update
+
+    from app.db.models import Family
+    from app.db.session import sessionmaker
+
+    conv = await start(client)
+    async with sessionmaker()() as db:
+        await db.execute(update(Family).values(unlimited=True))
+        await db.commit()
+    for _ in range(get_settings().trial_daily_turns + 2):
+        r = await client.post(f"/v1/conversations/{conv}/messages", json={"text": "chào bạn"})
+        assert r.status_code == 200
+    budget = (await client.get("/v1/budget")).json()
+    assert budget["tier"] == "full" and budget["full_limit"] >= 100_000

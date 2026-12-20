@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.account.mailer import send_magic_link
@@ -101,7 +101,11 @@ async def me_out(db: AsyncSession, session: AuthSession) -> dict:
     user = session.user
     family = user.family
     profiles = (
-        await db.scalars(select(Profile).where(Profile.family_id == family.id).order_by(Profile.created_at))
+        await db.scalars(
+            select(Profile)
+            .where(Profile.family_id == family.id, Profile.deleted_at.is_(None))
+            .order_by(Profile.created_at)
+        )
     ).all()
     return {
         "user": {
@@ -251,7 +255,9 @@ async def create_profile(
     body: ProfileIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
 ) -> dict:
     count = await db.scalar(
-        select(func.count()).select_from(Profile).where(Profile.family_id == user.family_id)
+        select(func.count())
+        .select_from(Profile)
+        .where(Profile.family_id == user.family_id, Profile.deleted_at.is_(None))
     )
     if (count or 0) >= 6:
         raise HTTPException(400, "too_many_profiles")
@@ -261,12 +267,60 @@ async def create_profile(
     return profile_out(profile)
 
 
+class ProfilePatch(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=40)
+    birth_year: int | None = Field(default=None, ge=1940, le=2025)
+    grade: int | None = Field(default=None, ge=1, le=12)
+    avatar: str | None = Field(default=None, max_length=32)
+
+
+async def _family_profile(db: AsyncSession, session: AuthSession, profile_id: str) -> Profile:
+    """A learner of this family, changed from the parent area (no learner active on the device)."""
+    if session.profile_id:
+        raise HTTPException(403, "parent_area_only")
+    profile = await db.get(Profile, profile_id)
+    if profile is None or profile.deleted_at or profile.family_id != session.user.family_id:
+        raise HTTPException(404, "profile_not_found")
+    return profile
+
+
+@router.patch("/profiles/{profile_id}")
+async def update_profile(
+    profile_id: str,
+    body: ProfilePatch,
+    session: AuthSession = Depends(current_session),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Change a learner's name, birth year, grade or avatar. Only the fields sent change;
+    `grade: null` sent on purpose clears it (the grade is then estimated from the birth year)."""
+    profile = await _family_profile(db, session, profile_id)
+    for field, value in body.model_dump(exclude_unset=True).items():
+        if value is None and field != "grade":
+            continue
+        setattr(profile, field, value)
+    await db.commit()
+    return profile_out(profile)
+
+
+@router.delete("/profiles/{profile_id}")
+async def delete_profile(
+    profile_id: str, session: AuthSession = Depends(current_session), db: AsyncSession = Depends(get_db)
+) -> dict:
+    """Delete a learner (the apps ask the parent to confirm). A soft delete: the profile disappears
+    from the family and cannot be used, while its learning data stays in the database."""
+    profile = await _family_profile(db, session, profile_id)
+    profile.deleted_at = datetime.now(UTC)
+    await db.execute(update(AuthSession).where(AuthSession.profile_id == profile.id).values(profile_id=None))
+    await db.commit()
+    return {"ok": True}
+
+
 @router.post("/profiles/{profile_id}/activate")
 async def activate_profile(
     profile_id: str, session: AuthSession = Depends(current_session), db: AsyncSession = Depends(get_db)
 ) -> dict:
     profile = await db.get(Profile, profile_id)
-    if profile is None or profile.family_id != session.user.family_id:
+    if profile is None or profile.deleted_at or profile.family_id != session.user.family_id:
         raise HTTPException(404, "profile_not_found")
     session.profile_id = profile.id
     await db.commit()

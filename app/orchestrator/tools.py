@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from app.sci import math as sci_math
 from app.sci.runner import run_math
+from app.sci.shapes import describe
 
 TOOLS: list[dict] = [
     {
@@ -28,6 +29,28 @@ TOOLS: list[dict] = [
                 "other": {"type": ["string", "null"], "description": "Second expression for check_equal"},
             },
             "required": ["operation", "expression", "variable", "other"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "count_shapes",
+        "description": (
+            "Count exactly the triangles and quadrilaterals in a geometry figure, including the ones "
+            "made of smaller parts and at points where lines cross. Call it BEFORE asking a learner to "
+            "count shapes in a figure you draw, and again before saying whether their count is right. "
+            "Never count shapes by eye."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "figure": {
+                    "type": "string",
+                    "description": "The geometry visual's JSON, exactly as in the visual block",
+                },
+            },
+            "required": ["figure"],
             "additionalProperties": False,
         },
     },
@@ -92,6 +115,7 @@ TOOLS: list[dict] = [
 
 TOOL_LABELS = {
     "sympy_tool": "Đang kiểm tra bằng SymPy",
+    "count_shapes": "Đang đếm hình",
     "safety_flag": "Đang báo cho phụ huynh",
     "remember": "Đang ghi nhớ",
     "make_homework": "Đang tạo bài tập",
@@ -122,6 +146,14 @@ async def call_tool(name: str, arguments_json: str, ctx: ToolContext | None = No
                 "other": args.get("other"),
             }
         )
+    if name == "count_shapes":
+        try:
+            figure = json.loads(str(args.get("figure", "")))
+            if not isinstance(figure, dict):
+                raise ValueError
+            return describe(figure)
+        except (ValueError, TypeError, KeyError):
+            return "tool error: figure must be the geometry visual's JSON object"
     if name == "safety_flag":
         # Stored with the message (tool_calls) by the chat service; the alert is sent from there.
         return "ok: the parent will be told. Keep caring for the learner; pause the lesson."
