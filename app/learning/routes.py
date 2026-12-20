@@ -132,6 +132,9 @@ def mastery_out(code: str, m: Mastery | None) -> dict:
         "level_name": mm.LEVEL_NAMES[lv],
         "attempts": m.attempts if m else 0,
         "correct": m.correct if m else 0,
+        # the share of right first tries among the latest answers ("vững" from 80%)
+        "recent_right": mm.recent_score(m)[0] if m else 0,
+        "recent_answered": mm.recent_score(m)[1] if m else 0,
         "due_at": as_utc(m.due_at).isoformat() if m and m.due_at else None,
     }
 

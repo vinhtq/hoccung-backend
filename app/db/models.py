@@ -230,6 +230,8 @@ class Mastery(Base):
     p_known: Mapped[float] = mapped_column(Float)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     correct: Mapped[int] = mapped_column(Integer, default=0)
+    # 1/0 for the latest first tries (newest last): "vững" is 80% of them (mastery.level)
+    recent: Mapped[list | None] = mapped_column(JSON)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # py-fsrs Card.to_dict(); reviewed at most once per budget day
     fsrs: Mapped[dict | None] = mapped_column(JSON)

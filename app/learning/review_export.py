@@ -15,6 +15,7 @@ from collections import defaultdict
 from datetime import date
 
 from app.config import get_settings
+from app.learning import mastery as mm
 from app.learning.generators import generate
 from app.learning.grading import ANSWER_FORMAT
 from app.learning.select import FOCUS_MIX, HOMEWORK_MIX
@@ -90,6 +91,10 @@ ASK_TEACHER = """\
 2. Kỹ năng nền (điều kiện trước) có hợp lý không?
 3. Câu hỏi mẫu: đề có rõ, đúng thuật ngữ sách giáo khoa, số liệu có thực tế không? Đáp án có đúng không?
 4. Độ khó 1–2–3 có tăng dần hợp lý không?
+5. «Vững sau ít nhất N câu»: học sinh được coi là vững một kỹ năng khi làm đúng từ 80% số câu gần
+   nhất (lần làm đầu tiên của mỗi câu), và đã làm ít nhất N câu. N hiện theo lớp (lớp 1–3: 5,
+   lớp 4–5: 6, lớp 6–9: 8, lớp 10–12: 10). Kỹ năng nào cần nhiều hoặc ít câu hơn, thầy cô ghi
+   số câu vào cột Góp ý.
 
 Ghi nhận xét vào file **{csv}** (cột «Nhận xét: Đạt / Sửa / Bỏ» và «Góp ý»), mở bằng Excel hoặc Google Sheets.
 """
@@ -140,7 +145,7 @@ def export(subject: str) -> tuple[str, str]:
         for s in by_grade[grade]:
             md.append(f"### {s.name}")
             md.append("")
-            meta = [f"Mã `{s.code}`", f"Học kì {s.term}"]
+            meta = [f"Mã `{s.code}`", f"Học kì {s.term}", f"Vững sau ít nhất {mm.strong_after(s.code)} câu"]
             if s.prereqs:
                 meta.append(f"Cần trước: {', '.join(graph.by_code[p].name for p in s.prereqs)}")
             if s.math_basis:
@@ -169,6 +174,7 @@ def export(subject: str) -> tuple[str, str]:
                             "Môn": name,
                             "Lớp": grade,
                             "Học kì": s.term,
+                            "Vững sau (số câu)": mm.strong_after(s.code),
                             "Mã kỹ năng": s.code,
                             "Kỹ năng": s.name,
                             "Độ khó": d,

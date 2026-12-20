@@ -45,7 +45,16 @@ def test_same_seed_same_question():
 
 
 def _m(skill, p, attempts=3):
-    return Mastery(profile_id="p", skill=skill, p_known=p, attempts=attempts, correct=0)
+    if p >= 0.8:  # "vững": enough answers for the topic, 80% of them right
+        from app.learning.mastery import strong_after
+
+        attempts = max(attempts, strong_after(skill))
+        return Mastery(
+            profile_id="p", skill=skill, p_known=p, attempts=attempts, correct=attempts, recent=[1] * attempts
+        )
+    weak = Mastery(profile_id="p", skill=skill, p_known=p, attempts=attempts, correct=0)
+    weak.recent = [0] * attempts
+    return weak
 
 
 def test_learner_grade_from_age_when_unknown():
@@ -116,7 +125,7 @@ def test_semester_two_topics_wait_until_semester_two():
     assert "m2.mul_div_2_5" in term2
     dec = {p.skill.code for p in homework_picks(GRAPH, {}, 2, 20, now=DEC)}
     assert not dec & term2
-    assert "m2.add_sub_100_carry" in dec
+    assert "m2.add_sub_20_carry" in dec
     feb = {p.skill.code for p in homework_picks(GRAPH, {}, 2, 20, now=FEB)}
     assert feb & term2
 
@@ -135,3 +144,47 @@ def test_chat_lists_topics_not_taught_yet():
     assert "Phép nhân, phép chia (bảng 2, bảng 5)" in later_topics("math", 2, 1)
     assert later_topics("math", 2, 2) == []
     assert later_topics("english", 2, 1) == []
+
+
+def test_strong_is_80_percent_of_the_latest_answers():
+    from app.learning import mastery as mm
+
+    m = mm.new_mastery("p", "m2.clock")
+    days = iter(f"2026-12-{d:02d}" for d in range(1, 32))
+
+    def answer(*results):
+        for r in results:
+            mm.record(m, correct=r, kind="number", n_choices=0, day=next(days))
+
+    answer(True)
+    assert mm.level(m) == "learning"  # one lucky answer is not "vững"
+    answer(True, False, True, True)
+    assert mm.level(m) == "strong"  # 4 of 5
+    answer(False, False)
+    assert mm.level(m) == "learning"  # 4 of 7
+    answer(False, False, False, False, False, True, True, True, True, True, True, True, True)
+    assert mm.recent_score(m) == (8, 10) and mm.level(m) == "strong"  # improved: early misses drop out
+
+
+def test_harder_topics_need_more_answers():
+    from app.learning import mastery as mm
+
+    codes = ("m2.clock", "m4.average", "m7.poly_mul", "m11.derivative")
+    assert [mm.strong_after(c) for c in codes] == [5, 6, 8, 10]
+    m = mm.new_mastery("p", "m11.derivative")
+    for i in range(9):
+        mm.record(m, correct=True, kind="expression", n_choices=0, day=f"2026-12-{i + 1:02d}")
+    assert mm.level(m) == "learning"  # 9 right is not enough for a grade-11 topic
+    mm.record(m, correct=True, kind="expression", n_choices=0, day="2026-12-11")
+    assert mm.level(m) == "strong"
+
+
+def test_a_topic_can_set_its_own_number(monkeypatch):
+    from dataclasses import replace
+
+    from app.learning import mastery as mm
+    from app.learning import skills
+
+    clock = replace(skills.find_skill("m2.clock"), strong_after=3)
+    monkeypatch.setattr(skills, "find_skill", lambda code: clock)
+    assert mm.strong_after("m2.clock") == 3

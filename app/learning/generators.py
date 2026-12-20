@@ -282,6 +282,168 @@ def _(rng, d):
     return calc(f"{max(a, b)} - {min(a, b)}")
 
 
+def ask_number(prompt: str, key: int) -> Draft:
+    """A word problem or fill-in whose answer is one whole number."""
+    return Draft(prompt, "number", number(sp.Integer(key)))
+
+
+@gen("m2.add_sub_20_carry")
+def _(rng, d):
+    # Bảng cộng, bảng trừ qua 10: 9 + 5, 13 - 6 …
+    a, b = rng.randint(2, 9), rng.randint(2, 9)
+    if a + b <= 10:
+        raise Reject
+    if d == 2 and rng.random() < 0.4:
+        return Draft(
+            f"Điền số thích hợp vào ô trống: ${a} + \\square = {a + b}$", "number", number(sp.Integer(b))
+        )
+    return calc(f"{a} + {b}") if rng.random() < 0.5 else calc(f"{a + b} - {b}")
+
+
+NAMES = ["Lan", "Minh", "An", "Hoa", "Nam", "Mai", "Bình", "Linh"]
+THINGS = [
+    ("quả táo", "quả"),
+    ("bông hoa", "bông"),
+    ("viên bi", "viên"),
+    ("quyển vở", "quyển"),
+    ("cái kẹo", "cái"),
+]
+
+
+@gen("m2.more_less")
+def _(rng, d):
+    # Bài toán về nhiều hơn, ít hơn một số đơn vị.
+    p1, p2 = rng.sample(NAMES, 2)
+    thing, unit = rng.choice(THINGS)
+    a = rng.randint(5, 20) if d == 1 else rng.randint(12, 60)
+    k = rng.randint(2, 9) if d == 1 else rng.randint(5, 30)
+    if rng.random() < 0.5:
+        if a + k > 99:
+            raise Reject
+        return ask_number(
+            f"{p1} có {a} {thing}. {p2} có nhiều hơn {p1} {k} {thing}. Hỏi {p2} có bao nhiêu {thing}?", a + k
+        )
+    if k >= a:
+        raise Reject
+    return ask_number(
+        f"{p1} có {a} {thing}. {p2} có ít hơn {p1} {k} {unit}. Hỏi {p2} có bao nhiêu {thing}?", a - k
+    )
+
+
+@gen("m2.kg_litre")
+def _(rng, d):
+    unit, what = rng.choice([("kg", "gạo"), ("kg", "đường"), ("l", "nước mắm"), ("l", "sữa")])
+    name = "ki-lô-gam" if unit == "kg" else "lít"
+    a, b = rng.randint(3, 20), rng.randint(2, 15)
+    if d == 1:
+        return Draft(
+            f"Tính: ${a}\\,\\text{{{unit}}} + {b}\\,\\text{{{unit}}} = \\square\\,\\text{{{unit}}}$",
+            "number",
+            number(sp.Integer(a + b)),
+        )
+    if b >= a:
+        a, b = b + a, b
+    return ask_number(
+        f"Nhà Lan có {a} {name} {what}, đã dùng hết {b} {name}. Hỏi nhà Lan còn lại bao nhiêu {name} {what}?",
+        a - b,
+    )
+
+
+@gen("m2.broken_line")
+def _(rng, d):
+    n = 3 if d == 1 else rng.choice([3, 4])
+    sides = [rng.randint(2, 9) if d == 1 else rng.randint(5, 25) for _ in range(n)]
+    names = "ABCDE"[: n + 1]
+    parts = ", ".join(f"{names[i]}{names[i + 1]} = {s}\\,\\text{{cm}}" for i, s in enumerate(sides))
+    return ask_number(
+        f"Đường gấp khúc ${names}$ có ${parts}$. Độ dài đường gấp khúc ${names}$ là bao nhiêu xăng-ti-mét?",
+        sum(sides),
+    )
+
+
+@gen("m2.clock")
+def _(rng, d):
+    r = rng.random()
+    if d == 1 and r < 0.3:
+        return ask_number("Một ngày có bao nhiêu giờ?", 24)
+    if r < 0.5:
+        h = rng.randint(1, 12)
+        if rng.random() < 0.5:
+            return ask_number(f"Kim ngắn chỉ số {h}, kim dài chỉ số 12. Đồng hồ chỉ mấy giờ?", h)
+        return ask_number(
+            f"Kim ngắn chỉ giữa số {h} và số {h % 12 + 1}, kim dài chỉ số 6. "
+            f"Đồng hồ chỉ {h} giờ bao nhiêu phút?",
+            30,
+        )
+    if r < 0.75:
+        h = rng.randint(13, 23)
+        return ask_number(f"{h} giờ còn gọi là mấy giờ chiều (hoặc tối)?", h - 12)
+    start = rng.randint(6, 10)
+    span = rng.randint(1, 4)
+    return ask_number(
+        f"Lan bắt đầu học lúc {start} giờ sáng và học xong lúc {start + span} giờ. "
+        "Lan học trong bao nhiêu giờ?",
+        span,
+    )
+
+
+@gen("m2.numbers_1000")
+def _(rng, d):
+    h, t, u = rng.randint(1, 9), rng.randint(0, 9), rng.randint(0, 9)
+    n = 100 * h + 10 * t + u
+    r = rng.random()
+    if d == 2 and r < 0.35:
+        a = rng.randint(100, 999)
+        b = (a // 100) * 100 + rng.randint(0, 99)
+        choices = ["<", ">", "="]
+        index = 0 if a < b else 1 if a > b else 2
+        return Draft(
+            f"Chọn dấu thích hợp: ${a} \\;\\square\\; {b}$",
+            "choice",
+            {"index": index, "display": str(index), "tex": choices[index]},
+            {"choices": choices},
+        )
+    if r < 0.6:
+        return ask_number(f"Số gồm {h} trăm, {t} chục và {u} đơn vị viết là số nào?", n)
+    place, digit = rng.choice([("hàng trăm", h), ("hàng chục", t), ("hàng đơn vị", u)])
+    return ask_number(f"Trong số {n}, chữ số {place} là chữ số nào?", digit)
+
+
+@gen("m2.length_units")
+def _(rng, d):
+    facts = [("m", "dm", 10), ("dm", "cm", 10), ("m", "cm", 100), ("km", "m", 1000)]
+    if d == 1:
+        what, unit, key = rng.choice(facts)
+        return ask_number(f"Điền số thích hợp: $1\\,\\text{{{what}}} = \\square\\,\\text{{{unit}}}$", key)
+    k = rng.randint(2, 9)
+    big, small, f = rng.choice([("m", "dm", 10), ("dm", "cm", 10), ("m", "cm", 100)])
+    if rng.random() < 0.5:
+        return ask_number(f"Điền số thích hợp: ${k}\\,\\text{{{big}}} = \\square\\,\\text{{{small}}}$", k * f)
+    extra = rng.randint(1, 9)
+    return ask_number(
+        f"Điền số thích hợp: ${k}\\,\\text{{{big}}}\\;{extra}\\,\\text{{{small}}}"
+        f" = \\square\\,\\text{{{small}}}$",
+        k * f + extra,
+    )
+
+
+@gen("m2.money")
+def _(rng, d):
+    notes = [100, 200, 500, 1000]
+    if d == 1:
+        a, b = rng.sample([100, 200, 500], 2)
+        return ask_number(f"Mẹ có một tờ {a} đồng và một tờ {b} đồng. Mẹ có tất cả bao nhiêu đồng?", a + b)
+    pay = rng.choice(notes[1:])
+    price = rng.randint(1, pay // 100 - 1) * 100 if pay > 100 else 0
+    if price <= 0:
+        raise Reject
+    return ask_number(
+        f"An mua một cái bút giá {price} đồng và đưa cô bán hàng tờ {pay} đồng. "
+        "Cô trả lại An bao nhiêu đồng?",
+        pay - price,
+    )
+
+
 # ---------------------------------------------------------------- Lớp 3–4
 
 

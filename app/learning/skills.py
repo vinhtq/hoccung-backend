@@ -22,6 +22,7 @@ class Skill:
     order: int  # position in the programme, used to pick "the next topic"
     math_basis: tuple[str, ...] = ()  # maths skills a science topic leans on (informational)
     term: int = 1  # school semester the topic is taught in: 1 (Sep–mid-Jan) or 2 (mid-Jan–May)
+    strong_after: int | None = None  # answers needed for "vững"; None: by grade (mastery.strong_rule)
 
     def as_dict(self) -> dict:
         return {
@@ -29,6 +30,7 @@ class Skill:
             "subject": self.subject,
             "grade": self.grade,
             "term": self.term,
+            "strong_after": self.strong_after,
             "name": self.name,
             "prereqs": list(self.prereqs),
             "math_basis": list(self.math_basis),
@@ -91,6 +93,7 @@ def get_graph(subject: str = "math") -> SkillGraph:
             order=i,
             math_basis=tuple(s.get("math_basis") or ()),
             term=int(s.get("term", 1)),
+            strong_after=int(s["strong_after"]) if s.get("strong_after") else None,
         )
         for i, s in enumerate(raw["skills"])
     ]
