@@ -156,6 +156,9 @@ class Message(Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     reported_wrong: Mapped[bool] = mapped_column(Boolean, default=False)
+    # How long the learner waited (assistant replies): to the first word, and to the end.
+    first_token_ms: Mapped[int | None] = mapped_column(Integer)
+    total_ms: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
@@ -303,4 +306,22 @@ class Writing(Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     reported_wrong: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
+class ClientError(Base):
+    """An error the app or web page met (after its own retries), sent so we can find app bugs and
+    network trouble. No personal details: where it happened, an error code, the app version."""
+
+    __tablename__ = "client_errors"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    profile_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    platform: Mapped[str] = mapped_column(String(16))  # ios | android | web
+    app_version: Mapped[str | None] = mapped_column(String(32))
+    where: Mapped[str] = mapped_column(String(64))  # e.g. chat.send, homework.create
+    code: Mapped[str] = mapped_column(String(64))  # e.g. network, timeout, http_502
+    detail: Mapped[str | None] = mapped_column(String(500))
+    attempts: Mapped[int] = mapped_column(Integer, default=1)
+    happened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)

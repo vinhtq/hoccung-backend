@@ -18,9 +18,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "profiles", sa.Column("book_series", sa.String(8), nullable=False, server_default="kntt")
-    )
+    op.add_column("profiles", sa.Column("book_series", sa.String(8), nullable=False, server_default="kntt"))
     op.add_column("profiles", sa.Column("study_offset", sa.JSON(), nullable=False, server_default="{}"))
 
 

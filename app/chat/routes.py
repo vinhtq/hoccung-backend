@@ -2,7 +2,8 @@
 
 import json
 import logging
-from datetime import UTC, datetime
+import time
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.account.security import current_profile, current_session
 from app.chat.budget import get_budget, record_turn
 from app.config import get_settings
-from app.db.models import Assignment, AuthSession, Conversation, Item, Message, Profile
+from app.db.models import Assignment, AuthSession, ClientError, Conversation, Item, Message, Profile
 from app.db.session import get_db, sessionmaker
 from app.learning import books as bk
 from app.learning.select import current_term, learner_grade, taught
@@ -367,6 +368,8 @@ async def _tutor_events(
     """Streams one tutor reply as SSE and saves it with its cost."""
     s = get_settings()
     result = TurnResult()
+    started = time.monotonic()
+    first_ms: int | None = None
     yield _sse({"type": "start", "user_message_id": user_message_id, "tier": tier})
     cut = OffTopicCut()
     try:
@@ -386,6 +389,8 @@ async def _tutor_events(
                 event = {"type": "delta", "text": cut.feed(event["text"])}
                 if not event["text"]:
                     continue
+                if first_ms is None:
+                    first_ms = int((time.monotonic() - started) * 1000)
             yield _sse(event)
         rest = cut.flush()
         if rest:
@@ -411,6 +416,8 @@ async def _tutor_events(
             cached_tokens=result.usage.cached,
             output_tokens=result.usage.output,
             cost_usd=cost,
+            first_token_ms=first_ms,
+            total_ms=int((time.monotonic() - started) * 1000),
         )
         db2.add(reply)
         await record_turn(db2, profile_id, tier, cost, count=count_turn)
@@ -525,3 +532,51 @@ async def start_conversation(
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
+
+
+# ---------------------------------------------------------------- errors the apps met
+
+
+class ClientErrorIn(BaseModel):
+    platform: Literal["ios", "android", "web"]
+    app_version: str | None = Field(default=None, max_length=32)
+    where: str = Field(max_length=64)
+    code: str = Field(max_length=64)
+    detail: str | None = Field(default=None, max_length=500)
+    attempts: int = Field(default=1, ge=1, le=10)
+    happened_at: datetime | None = None
+
+
+@router.post("/client-errors", status_code=204)
+async def report_client_errors(
+    body: list[ClientErrorIn],
+    session: AuthSession = Depends(current_session),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """The app sends the errors it met after its own retries (queued while offline). Kept for the
+    weekly review of app bugs and network trouble. At most 200 an hour per device session."""
+    if len(body) > 20:
+        raise HTTPException(422, "too_many")
+    since = datetime.now(UTC) - timedelta(hours=1)
+    recent = await db.scalar(
+        select(func.count()).where(
+            ClientError.profile_id == session.profile_id, ClientError.created_at >= since
+        )
+    )
+    if (recent or 0) + len(body) > 200:
+        return Response(status_code=204)  # flooding: drop quietly
+    for e in body:
+        db.add(
+            ClientError(
+                profile_id=session.profile_id,
+                platform=e.platform,
+                app_version=e.app_version,
+                where=e.where,
+                code=e.code,
+                detail=e.detail,
+                attempts=e.attempts,
+                happened_at=e.happened_at or datetime.now(UTC),
+            )
+        )
+    await db.commit()
+    return Response(status_code=204)

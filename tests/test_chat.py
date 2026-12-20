@@ -1,6 +1,10 @@
 import json
 
+from sqlalchemy import select
+
 from app.config import get_settings
+from app.db import session as db_session
+from app.db.models import ClientError, Message
 from tests.conftest import learner, login
 
 
@@ -115,3 +119,35 @@ async def test_recent_sessions_page_by_20_and_can_be_deleted(client):
     assert (await client.delete(f"/v1/conversations/{ids[-1]}")).status_code == 404
     after = (await client.get("/v1/conversations")).json()
     assert after[0]["id"] == ids[-2] and ids[-1] not in {c["id"] for c in after}
+
+
+async def test_reply_timing_saved_and_client_errors_reported(client):
+    await login(client)
+    await learner(client)
+    conv = (await client.post("/v1/conversations", json={"subject": "math"})).json()
+    await client.post(f"/v1/conversations/{conv['id']}/messages", json={"text": "3 + 4 bằng mấy?"})
+    async with db_session.sessionmaker()() as db:
+        reply = await db.scalar(select(Message).where(Message.role == "assistant"))
+        assert reply.total_ms is not None and reply.first_token_ms is not None
+        assert reply.first_token_ms <= reply.total_ms
+
+    errors = [
+        {"platform": "ios", "app_version": "1.0.3", "where": "chat.send", "code": "network", "attempts": 3}
+    ]
+    assert (await client.post("/v1/client-errors", json=errors)).status_code == 204
+    assert (await client.post("/v1/client-errors", json=errors * 21)).status_code == 422
+    async with db_session.sessionmaker()() as db:
+        saved = (await db.scalars(select(ClientError))).all()
+        assert [(e.where, e.code, e.attempts) for e in saved] == [("chat.send", "network", 3)]
+
+
+async def test_weekly_chat_review_hides_names(client):
+    from app.chat.review_chats import build
+
+    await login(client)
+    await learner(client)
+    conv = (await client.post("/v1/conversations", json={"subject": "math"})).json()
+    await client.post(f"/v1/conversations/{conv['id']}/messages", json={"text": "mình chưa hiểu"})
+    await client.post(f"/v1/conversations/{conv['id']}/messages", json={"text": "vẫn chưa hiểu"})
+    text = await build(7)
+    assert "## Số liệu" in text and "2 lần" in text
