@@ -20,12 +20,45 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# Passwords: scrypt from the standard library, stored as "scrypt$n$r$p$salt$hash" (hex).
+_SCRYPT = (2**14, 8, 1)
+
+
+def hash_password(password: str) -> str:
+    n, r, p = _SCRYPT
+    salt = secrets.token_bytes(16)
+    key = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32)
+    return f"scrypt${n}${r}${p}${salt.hex()}${key.hex()}"
+
+
+def verify_password(password: str, stored: str | None) -> bool:
+    if not stored:
+        return False
+    try:
+        algo, n, r, p, salt, key = stored.split("$")
+        if algo != "scrypt":
+            return False
+        got = hashlib.scrypt(
+            password.encode(), salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p), dklen=len(key) // 2
+        )
+    except ValueError:
+        return False
+    return secrets.compare_digest(got.hex(), key)
+
+
+def is_app(request: Request) -> bool:
+    """The iPad/Android app sends this header; it gets the session token in the body (no cookies)."""
+    return request.headers.get("x-hoccung-client") == "app"
+
+
 def as_utc(dt: datetime) -> datetime:
     # SQLite returns naive datetimes; everything we store is UTC.
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
-async def create_session(db: AsyncSession, response: Response, user: User) -> AuthSession:
+async def create_session(db: AsyncSession, response: Response, user: User) -> tuple[AuthSession, str]:
+    """Start a login session. The web gets an httpOnly cookie; the app uses the returned token
+    as `Authorization: Bearer <token>`."""
     s = get_settings()
     token = new_token()
     session = AuthSession(
@@ -43,11 +76,14 @@ async def create_session(db: AsyncSession, response: Response, user: User) -> Au
         samesite="lax",
         path="/",
     )
-    return session
+    return session, token
 
 
 async def current_session(request: Request, db: AsyncSession = Depends(get_db)) -> AuthSession:
     token = request.cookies.get(get_settings().session_cookie)
+    auth = request.headers.get("authorization", "")
+    if not token and auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
     if not token:
         raise HTTPException(401, "not_logged_in")
     session = await db.scalar(

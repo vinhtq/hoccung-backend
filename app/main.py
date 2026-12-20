@@ -2,6 +2,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.account.routes import router as account_router
 from app.admin.routes import router as admin_router
@@ -9,6 +10,7 @@ from app.chat.routes import router as chat_router
 from app.config import get_settings
 from app.db.models import Base
 from app.db.session import get_engine
+from app.learning.handwriting import router as handwriting_router
 from app.learning.routes import router as learning_router
 from app.learning.skills import check_all
 from app.learning.writing import check_tasks
@@ -31,10 +33,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Học cùng API", version="0.1.0", lifespan=lifespan)
+if get_settings().cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=get_settings().cors_origins,
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "Accept", "X-Hoccung-Client"],
+    )
 app.include_router(account_router)
 app.include_router(chat_router)
 app.include_router(learning_router)
 app.include_router(writing_router)
+app.include_router(handwriting_router)
 app.include_router(admin_router)
 
 

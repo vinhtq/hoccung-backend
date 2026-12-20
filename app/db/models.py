@@ -47,6 +47,8 @@ class User(Base):
     name: Mapped[str | None] = mapped_column(String(120))
     # parent | admin
     role: Mapped[str] = mapped_column(String(16), default="parent")
+    # scrypt hash (app/account/security.py); None for accounts that only use email links.
+    password_hash: Mapped[str | None] = mapped_column(String(200))
     family_id: Mapped[str] = mapped_column(ForeignKey("families.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -245,6 +247,10 @@ class DailyUsage(Base):
     day: Mapped[str] = mapped_column(String(10))  # YYYY-MM-DD
     full_turns: Mapped[int] = mapped_column(Integer, default=0)
     saver_turns: Mapped[int] = mapped_column(Integer, default=0)
+    # Handwriting reads (writing pad) and worksheet photos: they don't use AI turns, but have
+    # their own daily caps (app.learning.handwriting).
+    ink_reads: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    sheet_pages: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
 
 

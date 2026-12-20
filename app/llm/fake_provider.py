@@ -3,7 +3,9 @@
 If the learner's message contains an equation or the word "giải", it first asks for a SymPy
 call, then answers with the tool result. Otherwise it replies with a short canned hint.
 Asked for JSON (writing feedback), it fills the schema with fixed text: every point "gan_dat",
-and one spelling fix when the learner wrote "sinh nhựt".
+and one spelling fix when the learner wrote "sinh nhựt". Asked to read handwriting, it reads
+"17" from the writing pad, and "17" for every question listed for a worksheet page ("A" for a
+multiple-choice one), so the flow can be tested without a model.
 """
 
 import json
@@ -77,6 +79,32 @@ class FakeProvider:
 
 
 def _fake_json(schema: dict, input_items: list[dict]) -> dict:
+    if "text" in schema["properties"] and "unreadable" in schema["properties"]:
+        return {"text": "17", "tex": "17", "unreadable": False}
+    if "sheet_visible" in schema["properties"]:
+        text = " ".join(
+            part.get("text", "")
+            for i in input_items
+            for part in (i.get("content") if isinstance(i.get("content"), list) else [])
+        )
+        answers = []
+        for block in re.split(r"\nCâu ", "\n" + text)[1:]:
+            number, _, rest = block.partition(":")
+            if number.strip().isdigit():
+                choice = "(multiple choice" in rest
+                answers.append(
+                    {
+                        "number": int(number),
+                        "answer": "A" if choice else "17",
+                        "steps": [] if choice else ["17 = 17"],
+                        "blank": False,
+                    }
+                )
+        return {"sheet_visible": True, "answers": answers}
+    return _fake_writing(schema, input_items)
+
+
+def _fake_writing(schema: dict, input_items: list[dict]) -> dict:
     """Writing feedback in the shape of `schema` (see app.learning.writing.feedback_schema)."""
     ids = schema["properties"]["criteria"]["items"]["properties"]["id"]["enum"]
     text = " ".join(str(i.get("content", "")) for i in input_items)

@@ -39,10 +39,24 @@ class Settings(BaseSettings):
     daily_saver_turns: int = 200
     trial_daily_turns: int = 20
     budget_reset_hour: int = 6
+
+    # Handwriting (writing pad, photos of printed worksheets): read by the AI but not counted as
+    # AI turns, since practice promises not to use them. Daily caps per learner keep the cost
+    # bounded. "cheap" or "strong": which model reads.
+    handwriting_model: str = "cheap"
+    daily_ink_reads: int = 80
+    trial_daily_ink_reads: int = 40
+    daily_sheet_pages: int = 12
+    trial_daily_sheet_pages: int = 6
     timezone: str = "Asia/Ho_Chi_Minh"
 
     # The hoccung-content checkout (skill graphs, later the question bank and sources).
     content_dir: Path = Path(__file__).resolve().parents[2] / "hoccung-content"
+
+    # Browser origins allowed to call the API directly (JSON list). Empty in production: the web
+    # app goes through its same-origin proxy and the native app is not a browser. Development sets
+    # it for the Flutter app run in Chrome, e.g. ["http://localhost:5800"].
+    cors_origins: list[str] = []
 
     # Emails listed here get the admin role when they first log in.
     admin_emails: list[str] = []

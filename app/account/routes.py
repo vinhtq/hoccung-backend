@@ -1,4 +1,6 @@
-"""Login by email link (no passwords, decision 12), the family, and learner profiles."""
+"""Login (email link, or email and password since 18/12/2026 for the app), the family, and
+learner profiles. The web keeps the session in a cookie; the app (header X-Hoccung-Client: app)
+gets the token in the response and sends it as a bearer token."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -13,8 +15,11 @@ from app.account.security import (
     create_session,
     current_session,
     current_user,
+    hash_password,
     hash_token,
+    is_app,
     new_token,
+    verify_password,
 )
 from app.config import get_settings
 from app.db.models import AuthSession, Family, LoginToken, Profile, User
@@ -28,6 +33,40 @@ TRIAL_DAYS = 7
 
 class MagicLinkIn(BaseModel):
     email: EmailStr
+    # Asked from the app: the web page the link opens offers "open in the app" instead of logging
+    # the browser in (a link works once).
+    app: bool = False
+
+
+class PasswordLoginIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+
+class SetPasswordIn(BaseModel):
+    password: str = Field(min_length=8, max_length=128)
+    current_password: str | None = Field(default=None, max_length=128)
+
+
+# Failed password logins per email. In memory: one API process (docker compose); a restart forgets.
+MAX_FAILED_LOGINS = 10
+FAILED_WINDOW = timedelta(minutes=15)
+_failed: dict[str, list[datetime]] = {}
+
+
+def _recent_failures(email: str) -> list[datetime]:
+    since = datetime.now(UTC) - FAILED_WINDOW
+    left = [t for t in _failed.get(email, []) if t > since]
+    if left:
+        _failed[email] = left
+    else:
+        _failed.pop(email, None)
+    return left
 
 
 class VerifyIn(BaseModel):
@@ -61,7 +100,13 @@ async def me_out(db: AsyncSession, session: AuthSession) -> dict:
         await db.scalars(select(Profile).where(Profile.family_id == family.id).order_by(Profile.created_at))
     ).all()
     return {
-        "user": {"id": user.id, "email": user.email, "name": user.name, "role": user.role},
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "name": user.name,
+            "role": user.role,
+            "has_password": user.password_hash is not None,
+        },
         "family": {
             "id": family.id,
             "status": family.status,
@@ -94,7 +139,7 @@ async def request_magic_link(body: MagicLinkIn, db: AsyncSession = Depends(get_d
         )
     )
     await db.commit()
-    link = f"{s.web_url}/xac-thuc?token={token}"
+    link = f"{s.web_url}/xac-thuc?token={token}" + ("&app=1" if body.app else "")
     await send_magic_link(email, link)
     out: dict = {"sent": True, "expires_in_minutes": s.magic_link_minutes}
     if s.env == "dev":
@@ -102,9 +147,33 @@ async def request_magic_link(body: MagicLinkIn, db: AsyncSession = Depends(get_d
     return out
 
 
+async def _new_parent(db: AsyncSession, email: str, password_hash: str | None = None) -> User:
+    """A first login makes the family (7-day trial) and its parent account."""
+    family = Family(status="trial", trial_ends_at=datetime.now(UTC) + timedelta(days=TRIAL_DAYS))
+    db.add(family)
+    await db.flush()
+    role = "admin" if email in {e.lower() for e in get_settings().admin_emails} else "parent"
+    user = User(email=email, family_id=family.id, role=role, password_hash=password_hash)
+    db.add(user)
+    await db.flush()
+    return user
+
+
+async def _logged_in(db: AsyncSession, request: Request, response: Response, user: User) -> dict:
+    session, token = await create_session(db, response, user)
+    await db.commit()
+    await db.refresh(session, ["user"])
+    await db.refresh(session.user, ["family"])
+    out = await me_out(db, session)
+    if is_app(request):
+        out["token"] = token
+    return out
+
+
 @router.post("/auth/verify")
-async def verify(body: VerifyIn, response: Response, db: AsyncSession = Depends(get_db)) -> dict:
-    s = get_settings()
+async def verify(
+    body: VerifyIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)
+) -> dict:
     row = await db.get(LoginToken, hash_token(body.token))
     if row is None or row.used_at is not None:
         raise HTTPException(400, "link_used_or_invalid")
@@ -114,18 +183,48 @@ async def verify(body: VerifyIn, response: Response, db: AsyncSession = Depends(
 
     user = await db.scalar(select(User).where(User.email == row.email))
     if user is None:
-        family = Family(status="trial", trial_ends_at=datetime.now(UTC) + timedelta(days=TRIAL_DAYS))
-        db.add(family)
-        await db.flush()
-        role = "admin" if row.email in {e.lower() for e in s.admin_emails} else "parent"
-        user = User(email=row.email, family_id=family.id, role=role)
-        db.add(user)
-        await db.flush()
-    session = await create_session(db, response, user)
+        user = await _new_parent(db, row.email)
+    return await _logged_in(db, request, response, user)
+
+
+@router.post("/auth/register", status_code=201)
+async def register(
+    body: RegisterIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)
+) -> dict:
+    email = body.email.lower()
+    if await db.scalar(select(User.id).where(User.email == email)):
+        # Already signed up (maybe by email link): log in, or use a link and set a password.
+        raise HTTPException(409, "email_taken")
+    user = await _new_parent(db, email, hash_password(body.password))
+    return await _logged_in(db, request, response, user)
+
+
+@router.post("/auth/login")
+async def password_login(
+    body: PasswordLoginIn, request: Request, response: Response, db: AsyncSession = Depends(get_db)
+) -> dict:
+    email = body.email.lower()
+    if len(_recent_failures(email)) >= MAX_FAILED_LOGINS:
+        raise HTTPException(429, "too_many_attempts")
+    user = await db.scalar(select(User).where(User.email == email))
+    if user is None or not verify_password(body.password, user.password_hash):
+        _failed.setdefault(email, []).append(datetime.now(UTC))
+        # One answer for unknown email, no password set, and wrong password.
+        raise HTTPException(400, "wrong_email_or_password")
+    _failed.pop(email, None)
+    return await _logged_in(db, request, response, user)
+
+
+@router.post("/auth/password")
+async def set_password(
+    body: SetPasswordIn, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)
+) -> dict:
+    """Set a password (account made by email link) or change it (needs the current one)."""
+    if user.password_hash and not verify_password(body.current_password or "", user.password_hash):
+        raise HTTPException(400, "wrong_current_password")
+    user.password_hash = hash_password(body.password)
     await db.commit()
-    await db.refresh(session, ["user"])
-    await db.refresh(session.user, ["family"])
-    return await me_out(db, session)
+    return {"ok": True}
 
 
 @router.post("/auth/logout")
