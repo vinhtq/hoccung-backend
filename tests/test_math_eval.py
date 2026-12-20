@@ -1,6 +1,7 @@
 import pytest
 
 from app.evals import math_eval
+from app.learning.skills import get_graph
 from app.llm.base import StepDone, TextDelta, Usage
 
 
@@ -22,7 +23,8 @@ def test_extract_answer(text, expected):
 def test_build_set_is_deterministic_and_covers_every_skill():
     a, b = math_eval.build_set(60, seed=1), math_eval.build_set(60, seed=1)
     assert a == b
-    assert len({q["skill"] for q in math_eval.build_set(128, seed=1)}) == 64
+    n = len(get_graph("math").skills)
+    assert len({q["skill"] for q in math_eval.build_set(2 * n, seed=1)}) == n
 
 
 class Oracle:

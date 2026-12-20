@@ -100,8 +100,13 @@ def test_focus_topic_dominates():
 
 def test_strong_skills_leave_the_current_pool():
     rows = {s.code: _m(s.code, 0.95) for s in GRAPH.skills if s.grade <= 3}
-    current = pools(GRAPH, rows, 3)["current"]
+    # In the summer all of grade 3 has been taught: on to grade 4.
+    current = pools(GRAPH, rows, 3, datetime(2027, 6, 15, tzinfo=UTC))["current"]
     assert current and all(s.grade == 4 for s in current)
+    # In semester 1, the rest of grade 3 comes first.
+    rows = {c: m for c, m in rows.items() if GRAPH.by_code[c].term == 1 or GRAPH.by_code[c].grade < 3}
+    current = pools(GRAPH, rows, 3, datetime(2026, 11, 2, tzinfo=UTC))["current"]
+    assert current and all(s.grade == 3 and s.term == 2 for s in current)
 
 
 DEC = datetime(2026, 12, 20, tzinfo=UTC)
@@ -141,7 +146,7 @@ def test_semester_two_topics_come_once_semester_one_is_strong():
 
 
 def test_chat_lists_topics_not_taught_yet():
-    assert "Phép nhân, phép chia (bảng 2, bảng 5)" in later_topics("math", 2, 1)
+    assert "Bảng nhân 2, 5; bảng chia 2, 5" in later_topics("math", 2, 1)
     assert later_topics("math", 2, 2) == []
     assert later_topics("english", 2, 1) == []
 

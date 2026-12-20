@@ -84,3 +84,34 @@ async def test_unlimited_test_family_has_no_daily_limit(client):
         assert r.status_code == 200
     budget = (await client.get("/v1/budget")).json()
     assert budget["tier"] == "full" and budget["full_limit"] >= 100_000
+
+
+async def test_recent_sessions_page_by_20_and_can_be_deleted(client):
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from app.db import session as db_session
+    from app.db.models import Conversation
+
+    await login(client)
+    await learner(client)
+    ids = [(await client.post("/v1/conversations", json={"subject": "math"})).json()["id"] for _ in range(25)]
+    # Spread them in time: the last created is the newest.
+    base = datetime(2026, 12, 1, tzinfo=UTC)
+    async with db_session.sessionmaker()() as db:
+        for i, cid in enumerate(ids):
+            at = base + timedelta(minutes=i)
+            await db.execute(update(Conversation).where(Conversation.id == cid).values(updated_at=at))
+        await db.commit()
+
+    first = (await client.get("/v1/conversations")).json()
+    assert len(first) == 20 and first[0]["id"] == ids[-1]
+    more = (await client.get("/v1/conversations", params={"before": first[-1]["updated_at"]})).json()
+    assert [c["id"] for c in more] == ids[4::-1]
+
+    assert (await client.delete(f"/v1/conversations/{ids[-1]}")).json() == {"ok": True}
+    assert (await client.get(f"/v1/conversations/{ids[-1]}")).status_code == 404
+    assert (await client.delete(f"/v1/conversations/{ids[-1]}")).status_code == 404
+    after = (await client.get("/v1/conversations")).json()
+    assert after[0]["id"] == ids[-2] and ids[-1] not in {c["id"] for c in after}

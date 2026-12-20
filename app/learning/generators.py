@@ -20,6 +20,7 @@ from itertools import product
 import sympy as sp
 
 from app.learning import grading
+from app.sci.math import MathInputError
 
 VERSION = 2  # 2: questions about a figure carry it (data.figure)
 x, y = sp.symbols("x y")
@@ -68,7 +69,10 @@ def generate(code: str, difficulty: int, seed: int) -> dict:
         except (Reject, ZeroDivisionError):
             continue
         draft.data.setdefault("answer_format", _answer_format(code, draft.kind))
-        check = grading.grade(draft.kind, draft.answer, draft.data, draft.answer["display"])
+        try:
+            check = grading.grade(draft.kind, draft.answer, draft.data, draft.answer["display"])
+        except MathInputError:
+            continue  # e.g. a number too large for the grader: draw again
         if check["status"] == "graded" and check["correct"]:
             return asdict(draft)
     raise RuntimeError(f"generator {code} gave no valid question (difficulty {difficulty}, seed {seed})")
@@ -286,9 +290,27 @@ def _(rng, d):
 @gen("m2.mul_div_2_5")
 def _(rng, d):
     t, k = rng.choice([2, 5]), rng.randint(1, 10)
-    if d == 1 or rng.random() < 0.5:
+    r = rng.random()
+    if r < 0.35:
         return calc(f"{t}*{k}")
-    return calc(f"{t * k}/{t}")
+    if r < 0.55:
+        return calc(f"{t * k}/{t}")
+    if r < 0.7:
+        if rng.random() < 0.5:
+            return ask_number(f"Điền số thích hợp: ${t} \\times \\square = {t * k}$", k)
+        return ask_number(f"Điền số thích hợp: ${t * k} : \\square = {k}$", t)
+    if r < 0.85:
+        what, unit = rng.choice([("con gà", "chân"), ("chiếc xe đạp", "bánh"), ("đôi đũa", "chiếc đũa")])
+        if t == 5:
+            what, unit = rng.choice([("bàn tay", "ngón tay"), ("bông hoa", "cánh hoa"), ("túi", "quả cam")])
+        return ask_number(f"Mỗi {what} có {t} {unit}. Hỏi {k} {what} có bao nhiêu {unit}?", t * k)
+    name = rng.choice(["Lan", "Minh", "Hoa", "Nam"])
+    return ask_number(
+        f"{name} có {t * k} cái kẹo, chia đều vào {t} túi. Mỗi túi có mấy cái kẹo?"
+        if rng.random() < 0.5
+        else f"{name} có {t * k} cái kẹo, chia vào các túi, mỗi túi {t} cái. Được mấy túi?",
+        k,
+    )
 
 
 @gen("m2.add_sub_1000")
@@ -1695,4 +1717,4 @@ def _(rng, d):
 
 
 # Other subjects register into the same GENERATORS table (imported last: they use gen() and Draft).
-from app.learning import gen_chemistry, gen_literature, gen_physics  # noqa: E402, F401
+from app.learning import gen_chemistry, gen_literature, gen_physics, gen_primary  # noqa: E402, F401

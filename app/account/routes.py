@@ -3,6 +3,7 @@ learner profiles. The web keeps the session in a cookie; the app (header X-Hoccu
 gets the token in the response and sends it as a bearer token."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
@@ -24,6 +25,7 @@ from app.account.security import (
 from app.config import get_settings
 from app.db.models import AuthSession, Family, LoginToken, Profile, User
 from app.db.session import get_db
+from app.learning.books import DEFAULT_SERIES
 from app.learning.subjects import school_level, subjects_for
 
 router = APIRouter(prefix="/v1", tags=["account"])
@@ -79,6 +81,7 @@ class ProfileIn(BaseModel):
     birth_year: int = Field(ge=1940, le=2025)
     grade: int | None = Field(default=None, ge=1, le=12)
     avatar: str = Field(default="owl", max_length=32)
+    book_series: Literal["kntt", "ctst", "cd"] = DEFAULT_SERIES
 
 
 def profile_out(p: Profile) -> dict:
@@ -94,6 +97,7 @@ def profile_out(p: Profile) -> dict:
         # Subjects for this learner's grade; the clients list only these (app/learning/subjects.py).
         "subjects": subjects_for(p.grade, p.birth_year),
         "school_level": school_level(p.grade, p.birth_year),
+        "book_series": p.book_series or DEFAULT_SERIES,
     }
 
 
@@ -272,6 +276,7 @@ class ProfilePatch(BaseModel):
     birth_year: int | None = Field(default=None, ge=1940, le=2025)
     grade: int | None = Field(default=None, ge=1, le=12)
     avatar: str | None = Field(default=None, max_length=32)
+    book_series: Literal["kntt", "ctst", "cd"] | None = None
 
 
 async def _family_profile(db: AsyncSession, session: AuthSession, profile_id: str) -> Profile:
@@ -291,7 +296,7 @@ async def update_profile(
     session: AuthSession = Depends(current_session),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Change a learner's name, birth year, grade or avatar. Only the fields sent change;
+    """Change a learner's name, birth year, grade, avatar or textbook series. Only the fields sent change;
     `grade: null` sent on purpose clears it (the grade is then estimated from the birth year)."""
     profile = await _family_profile(db, session, profile_id)
     for field, value in body.model_dump(exclude_unset=True).items():

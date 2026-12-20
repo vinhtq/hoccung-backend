@@ -110,8 +110,22 @@ def find_skill(code: str) -> Skill | None:
 
 
 def check_all() -> None:
-    """Start-up check: every ready subject loads, and math_basis names real maths skills."""
+    """Start-up check: every ready subject loads, math_basis names real maths skills, and every
+    textbook lesson (curriculum/books) practises known skills."""
+    from app.learning.books import SERIES, load_series
+
     maths = get_graph("math")
+    for subject in READY_SUBJECTS:
+        graph = get_graph(subject)
+        for series in SERIES:
+            for grade, chapters in load_series(subject, series).items():
+                for c in chapters:
+                    for lesson in c.lessons:
+                        unknown = [s for s in lesson.skills if s not in graph.by_code]
+                        if unknown:
+                            raise ValueError(
+                                f"{c.code} bài {lesson.n} (lớp {grade}): unknown skills {unknown}"
+                            )
     for subject in READY_SUBJECTS:
         for s in get_graph(subject).skills:
             unknown = [c for c in s.math_basis if c not in maths.by_code]

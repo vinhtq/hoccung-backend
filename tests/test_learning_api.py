@@ -92,6 +92,29 @@ async def test_homework_flow_hides_answers_until_solved(client):
     assert detail["items"][0]["state"]["solved"] and detail["items"][0]["solution"]
 
 
+async def test_worksheet_on_chosen_topics_with_mixed_difficulty(client):
+    await setup(client)
+    body = {"count": 7, "skills": ["m8.factor", "m8.linear_equation"], "difficulty": "mixed"}
+    r = await client.post("/v1/homework", json=body)
+    assert r.status_code == 201, r.text
+    hw = r.json()
+    assert hw["total"] == 7 and hw["title"] == "Bài tập: Phân tích đa thức thành nhân tử + 1 chủ đề"
+    items = hw["items"]
+    assert [i["skill"] for i in items] == ["m8.factor"] * 4 + ["m8.linear_equation"] * 3
+    assert [i["difficulty"] for i in items] == [1, 1, 2, 3, 1, 2, 3]  # easy → hard in each topic
+    assert len({i["prompt"] for i in items}) == 7
+
+    hard = (
+        await client.post("/v1/homework", json={"count": 3, "skills": ["m8.factor"], "difficulty": "hard"})
+    ).json()
+    assert [i["difficulty"] for i in hard["items"]] == [3, 3, 3]
+
+    mixed = {"count": 4, "skills": ["m8.factor", "p6.length_units"]}
+    assert (await client.post("/v1/homework", json=mixed)).status_code == 422
+    too_many = {"count": 10, "skills": [f"m8.s{i}" for i in range(7)]}
+    assert (await client.post("/v1/homework", json=too_many)).status_code == 422
+
+
 async def test_parent_report_and_parent_area_only(client):
     profile = await setup(client)
     r = await client.get(f"/v1/parent/profiles/{profile['id']}/report")
@@ -153,3 +176,14 @@ async def test_items_are_private_to_their_learner(client):
     await setup(client, "other@example.com")
     r = await client.post(f"/v1/items/{item['id']}/attempts", json={"answer": "1"})
     assert r.status_code == 404
+
+
+async def test_questions_do_not_repeat_for_a_learner(client):
+    await setup(client)
+    prompts = []
+    for _ in range(3):
+        # 20 different questions at difficulty 1: repeats are likely without the check
+        r = await client.post("/v1/homework", json={"count": 5, "skill": "m2.mul_div_2_5"})
+        assert r.status_code == 201, r.text
+        prompts += [i["prompt"] for i in r.json()["items"]]
+    assert len(prompts) == 15 and len(set(prompts)) == 15

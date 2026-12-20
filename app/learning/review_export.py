@@ -166,7 +166,7 @@ def export(subject: str) -> tuple[str, str]:
                     if q["kind"] == "choice":
                         choices = q["data"]["choices"]
                         answer = choices[q["answer"]["index"]]
-                        question += " " + "  ".join(f"{'ABCD'[i]}. {c}" for i, c in enumerate(choices))
+                        question += " " + "  ".join(f"{'ABCDEFGH'[i]}. {c}" for i, c in enumerate(choices))
                     prompt = question.replace("|", "\\|").replace("\n", " ")
                     md.append(f"| {DIFFICULTY[d]} | {prompt} | {answer} | {formula} |")
                     rows.append(

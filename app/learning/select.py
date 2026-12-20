@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 from app.db.models import Mastery
 from app.learning import mastery as mm
+from app.learning.books import Position
 from app.learning.skills import Skill, SkillGraph
 
 HOMEWORK_MIX = {"weak": 0.6, "current": 0.3, "review": 0.1}
@@ -65,9 +66,27 @@ def taught(s: Skill, grade: int, term: int) -> bool:
     return s.grade < grade or (s.grade == grade and s.term <= term)
 
 
-def pools(graph: SkillGraph, rows: dict[str, Mastery], grade: int, now: datetime | None = None) -> dict:
+def pools(
+    graph: SkillGraph,
+    rows: dict[str, Mastery],
+    grade: int,
+    now: datetime | None = None,
+    book: Position | None = None,
+) -> dict:
+    """weak / current / review skills. With `book` (the learner's textbook position), "current"
+    starts at the lesson the class is on now and goes back lesson by lesson; topics of the grade
+    the class has not reached yet stay out. Without it, the semester decides (`taught`)."""
     now = now or datetime.now(UTC)
     term = current_term(now)
+
+    def reached(s: Skill) -> bool:
+        if book is not None and s.grade == book.grade and s.code in book.mapped:
+            return s.code in book.taught
+        return taught(s, grade, term)
+
+    def recency(s: Skill) -> int:
+        # Most recent lesson first; skills outside the book after the book's.
+        return -book.taught[s.code] if book is not None and s.code in book.taught else 1
 
     def due(m: Mastery) -> datetime:
         d = m.due_at
@@ -94,20 +113,26 @@ def pools(graph: SkillGraph, rows: dict[str, Mastery], grade: int, now: datetime
         # Prerequisites below the learner's grade are assumed known until shown otherwise.
         for p in s.prereqs:
             lv = mm.level(rows.get(p))
-            if lv in ("weak",) or (lv == "new" and graph.by_code[p].grade >= grade):
+            # Also assumed known: what the class has already covered in the textbook.
+            covered = book is not None and p in book.taught
+            if lv in ("weak",) or (lv == "new" and graph.by_code[p].grade >= grade and not covered):
                 return False
         return True
 
     current = [
         s
         for s in graph.skills
-        if taught(s, grade, term) and mm.level(rows.get(s.code)) != "strong" and ready(s) and s not in weak
+        if reached(s) and mm.level(rows.get(s.code)) != "strong" and ready(s) and s not in weak
     ]
-    # The learner's own grade first, then the closest grades below.
-    current.sort(key=lambda s: (grade - s.grade, s.order))
+    # The learner's own grade first (this week's lesson, then back), then the closest grades below.
+    current.sort(key=lambda s: (grade - s.grade, recency(s), s.order))
+    if not current and book is not None:
+        # Everything taught so far is strong: the next lessons of the book.
+        ahead = [c for ls in book.next_lessons(6) for c in ls.skills]
+        current = [graph.by_code[c] for c in dict.fromkeys(ahead) if c in graph.by_code]
     if not current:
         # Everything taught so far is strong: move on to the rest of this grade, then the next one.
-        current = [s for s in graph.skills if s.grade == grade and not taught(s, grade, term) and ready(s)]
+        current = [s for s in graph.skills if s.grade == grade and not reached(s) and ready(s)]
     if not current:
         current = [s for s in graph.skills if s.grade == min(grade + 1, 12) and ready(s)]
     return {"weak": weak, "current": current, "review": review}
@@ -119,10 +144,11 @@ def next_pick(
     grade: int,
     rng: random.Random | None = None,
     now: datetime | None = None,
+    book: Position | None = None,
 ) -> Pick:
     """One skill for "practise next": weighted choice between non-empty pools."""
     rng = rng or random.Random()
-    p = pools(graph, rows, grade, now)
+    p = pools(graph, rows, grade, now, book)
     available = [(name, w) for name, w in HOMEWORK_MIX.items() if p[name]]
     if not available:
         return Pick(graph.skills[0], "current")
@@ -139,9 +165,10 @@ def homework_picks(
     count: int,
     focus: Skill | None = None,
     now: datetime | None = None,
+    book: Position | None = None,
 ) -> list[Pick]:
     """≈60% weak skills, 30% current topic, 10% review; short pools hand their share on."""
-    p = pools(graph, rows, grade, now)
+    p = pools(graph, rows, grade, now, book)
     mix = FOCUS_MIX if focus is not None else HOMEWORK_MIX
     want = {name: round(count * share) for name, share in mix.items()}
     want["current"] += count - sum(want.values())

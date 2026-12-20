@@ -400,7 +400,7 @@ def _grade_choice(answer: dict, data: dict, response: str) -> dict:
     t = response.strip()
     if re.fullmatch(r"\d+", t):
         index = int(t)
-    elif re.fullmatch(r"[A-Da-d]", t):
+    elif re.fullmatch(r"[A-Ha-h]", t):
         index = ord(t.upper()) - ord("A")
     elif t in choices:
         index = choices.index(t)

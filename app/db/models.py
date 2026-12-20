@@ -82,6 +82,10 @@ class Profile(Base):
     pin_hash: Mapped[str | None] = mapped_column(String(128))
     # Short notes the learner can see and edit ("friend memory", plan §4.7).
     memory: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Textbook series the learner's school uses (app/learning/books.py SERIES), set by a parent.
+    book_series: Mapped[str] = mapped_column(String(8), default="kntt", server_default="kntt")
+    # subject → weeks the class is ahead (+) or behind (−) the calendar, set by "đang học chương…".
+    study_offset: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     # Deleted by a parent: hidden everywhere, its learning data kept (soft delete).
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -127,6 +131,8 @@ class Conversation(Base):
     title: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Deleted by the learner from "Gần đây": hidden from the list, kept for reports (soft delete).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="conversation", order_by="Message.created_at", cascade="all, delete-orphan"

@@ -5,10 +5,11 @@ Practice never uses AI turns: questions come from generators and SymPy grades th
 who is out of AI turns for the day can keep practising (screen-index state 15).
 """
 
+import json
 import secrets
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -32,6 +33,7 @@ from app.db.models import (
     Profile,
 )
 from app.db.session import get_db
+from app.learning import books as bk
 from app.learning import mastery as mm
 from app.learning.generators import VERSION
 from app.learning.select import Pick, homework_picks, learner_grade, next_pick, pools, root_cause
@@ -72,6 +74,13 @@ async def parent_profile(
     if profile is None or profile.deleted_at or profile.family_id != session.user.family_id:
         raise HTTPException(404, "profile_not_found")
     return profile
+
+
+def book_for(profile: Profile, subject: str) -> bk.Position | None:
+    """Where the learner's class is in its textbook for this subject (None: no book data)."""
+    grade = learner_grade(profile.grade, profile.birth_year)
+    offset = int((profile.study_offset or {}).get(subject, 0))
+    return bk.position(subject, profile.book_series, grade, offset)
 
 
 async def mastery_rows(db: AsyncSession, profile_id: str) -> dict[str, Mastery]:
@@ -140,20 +149,57 @@ def mastery_out(code: str, m: Mastery | None) -> dict:
     }
 
 
+def question_key(prompt: str, data: dict | None) -> str:
+    """Two questions are the same when their text and their picture are."""
+    fig = (data or {}).get("figure")
+    return prompt + ("\n" + json.dumps(fig, sort_keys=True) if fig else "")
+
+
 async def make_items(
-    db: AsyncSession, profile: Profile, picks: list[Pick], rows: dict[str, Mastery]
+    db: AsyncSession,
+    profile: Profile,
+    picks: list[Pick],
+    rows: dict[str, Mastery],
+    levels: list[int] | None = None,
 ) -> list[Item]:
+    """levels: a fixed difficulty per pick (a worksheet the parent set); None follows mastery."""
     grade = learner_grade(profile.grade, profile.birth_year)
     specs = [
         {
             "code": p.skill.code,
-            "difficulty": mm.difficulty_for(rows.get(p.skill.code), p.skill.grade, grade),
+            "difficulty": levels[i]
+            if levels
+            else mm.difficulty_for(rows.get(p.skill.code), p.skill.grade, grade),
             "seed": secrets.randbelow(2**31),
         }
-        for p in picks
+        for i, p in enumerate(picks)
     ]
+    # Never the same question twice: compare with this learner's recent questions of these skills
+    # (and within the set), and draw again with a new seed for the repeats.
+    codes = {s["code"] for s in specs}
+    recent = await db.execute(
+        select(Item.prompt, Item.data)
+        .where(Item.profile_id == profile.id, Item.skill.in_(codes))
+        .order_by(Item.created_at.desc())
+        .limit(500)
+    )
+    seen = {question_key(prompt, data) for prompt, data in recent.all()}
     try:
         drafts = await run_generate(specs)
+        for _ in range(8):
+            repeats, used = [], set(seen)
+            for i, d in enumerate(drafts):
+                key = question_key(d["prompt"], d["data"])
+                if key in used:
+                    repeats.append(i)
+                used.add(key)
+            if not repeats:
+                break
+            for i in repeats:
+                specs[i] = specs[i] | {"seed": secrets.randbelow(2**31)}
+            again = await run_generate([specs[i] for i in repeats])
+            for i, d in zip(repeats, again, strict=True):
+                drafts[i] = d
     except TimeoutError as e:
         raise HTTPException(503, "generator_busy") from e
     items = []
@@ -223,7 +269,8 @@ async def practice_next(
         require_subject(profile, pick.skill.subject)
     else:
         graph = get_graph(require_subject(profile, subject_or_404(body.subject)))
-        pick = next_pick(graph, rows, learner_grade(profile.grade, profile.birth_year))
+        grade = learner_grade(profile.grade, profile.birth_year)
+        pick = next_pick(graph, rows, grade, book=book_for(profile, graph.subject))
     (item,) = await make_items(db, profile, [pick], rows)
     await db.commit()
     return item_out(item) | {"reason": pick.reason}
@@ -368,26 +415,76 @@ async def ask_tutor(
 # ---------------------------------------------------------------- homework
 
 
+Difficulty = Literal["auto", "easy", "medium", "hard", "mixed"]
+LEVEL = {"easy": 1, "medium": 2, "hard": 3}
+
+
 class HomeworkIn(BaseModel):
+    """A worksheet. No topics: Học cùng mixes weak spots, the current lesson and review.
+    With topics (1–6 skills, e.g. the lessons of one or two chapters): only those, split evenly.
+    difficulty: auto follows each skill's mastery; mixed goes easy → hard inside each topic."""
+
     subject: str = SubjectField
     count: int = Field(default=10, ge=3, le=30)
-    skill: str | None = Field(default=None, max_length=48)
+    skill: str | None = Field(default=None, max_length=48)  # one topic (older apps)
+    skills: list[Annotated[str, Field(max_length=48)]] = Field(default_factory=list, max_length=6)
+    difficulty: Difficulty = "auto"
     due_in_days: int = Field(default=7, ge=1, le=30)
     title: str | None = Field(default=None, max_length=120)
+
+
+def topic_picks(topics: list[Skill], count: int) -> list[Pick]:
+    """count questions split as evenly as possible over the topics, grouped topic by topic."""
+    base, extra = divmod(count, len(topics))
+    return [Pick(t, "current") for i, t in enumerate(topics) for _ in range(base + (i < extra))]
+
+
+def worksheet_levels(picks: list[Pick], difficulty: str) -> list[int] | None:
+    """Fixed levels for the worksheet, or None to follow mastery (auto)."""
+    if difficulty in LEVEL:
+        return [LEVEL[difficulty]] * len(picks)
+    if difficulty != "mixed":
+        return None
+    sizes: dict[str, int] = defaultdict(int)
+    for p in picks:
+        sizes[p.skill.code] += 1
+    levels, seen = [], defaultdict(int)
+    for p in picks:
+        i, n = seen[p.skill.code], sizes[p.skill.code]
+        levels.append(1 + (3 * i) // n if n > 1 else 2)
+        seen[p.skill.code] += 1
+    return levels
 
 
 async def _create_homework(
     db: AsyncSession, profile: Profile, body: HomeworkIn, created_by: str, user_id: str | None
 ) -> Assignment:
-    focus = skill_or_404(body.skill) if body.skill else None
-    subject = require_subject(profile, focus.subject if focus else subject_or_404(body.subject))
+    codes = list(dict.fromkeys([*body.skills, *([body.skill] if body.skill else [])]))
+    topics = [skill_or_404(c) for c in codes][:6]
+    if len({t.subject for t in topics}) > 1:
+        raise HTTPException(422, "mixed_subjects")
+    subject = require_subject(profile, topics[0].subject if topics else subject_or_404(body.subject))
     rows = await mastery_rows(db, profile.id)
-    picks = homework_picks(
-        get_graph(subject), rows, learner_grade(profile.grade, profile.birth_year), body.count, focus=focus
-    )
-    items = await make_items(db, profile, picks, rows)
+    if topics:
+        picks = topic_picks(topics, body.count)
+    else:
+        picks = homework_picks(
+            get_graph(subject),
+            rows,
+            learner_grade(profile.grade, profile.birth_year),
+            body.count,
+            book=book_for(profile, subject),
+        )
+    items = await make_items(db, profile, picks, rows, levels=worksheet_levels(picks, body.difficulty))
     now = datetime.now(UTC)
-    title = body.title or (f"Bài tập: {focus.name}" if focus else f"Bài tập ngày {now:%d/%m}")
+    if body.title:
+        title = body.title
+    elif len(topics) == 1:
+        title = f"Bài tập: {topics[0].name}"
+    elif topics:
+        title = f"Bài tập: {topics[0].name} + {len(topics) - 1} chủ đề"
+    else:
+        title = f"Bài tập ngày {now:%d/%m}"
     hw = Assignment(
         profile_id=profile.id,
         subject=subject,
@@ -493,11 +590,21 @@ TODAY_TEXT = {
     "weak": ("Luyện lại: {name}", "Mình còn yếu phần «{name}». Giúp mình luyện lại từng bước nhé!"),
     "review": ("Ôn lại: {name}", "Mình muốn ôn lại «{name}» cho nhớ lâu. Cho mình vài câu nhé!"),
     "current": ("Học tiếp: {name}", "Mình muốn học tiếp phần «{name}». Bắt đầu từ ví dụ dễ nhé!"),
+    # the lesson the class is on this week (textbook position)
+    "lesson": (
+        "Bài trên lớp tuần này: {lesson}",
+        "Tuần này trên lớp mình học «{lesson}». Mình luyện phần «{name}» nhé!",
+    ),
 }
 
 
 def today_suggestions(
-    rows: dict[str, Mastery], grade: int, subjects: list[str], homework: list[dict], limit: int = 4
+    rows: dict[str, Mastery],
+    grade: int,
+    subjects: list[str],
+    homework: list[dict],
+    limit: int = 4,
+    books: dict[str, bk.Position | None] | None = None,
 ) -> list[dict]:
     """What to do now, for the chat's start screen: unfinished homework first, then a weak skill,
     a review that is due, and the next topic (plan §4.5), at most one of each kind per subject."""
@@ -516,7 +623,10 @@ def today_suggestions(
                 "overdue": h["status"] == "overdue",
             }
         )
-    by_subject = {s: pools(get_graph(s), rows, grade) for s in subjects if s in READY_SUBJECTS}
+    books = books or {}
+    by_subject = {
+        s: pools(get_graph(s), rows, grade, book=books.get(s)) for s in subjects if s in READY_SUBJECTS
+    }
     touched = {s for s in by_subject if any(c in get_graph(s).by_code for c in rows)}
     for kind in ("weak", "review", "current"):
         for subject, p in by_subject.items():
@@ -525,14 +635,20 @@ def today_suggestions(
             if not p[kind]:
                 continue
             skill = p[kind][0]
-            label, prompt = TODAY_TEXT[kind]
+            book = books.get(subject)
+            lesson = book.lesson if book is not None and kind == "current" else None
+            if lesson is not None and skill.code in lesson.skills:
+                label, prompt = TODAY_TEXT["lesson"]
+            else:
+                label, prompt, lesson = *TODAY_TEXT[kind], None
+            names = {"name": skill.name, "lesson": lesson.name if lesson else ""}
             out.append(
                 {
                     "kind": kind,
                     "subject": subject,
                     "skill": skill.code,
-                    "label": label.format(name=skill.name),
-                    "prompt": prompt.format(name=skill.name),
+                    "label": label.format(**names),
+                    "prompt": prompt.format(**names),
                 }
             )
     return out[:limit]
@@ -547,14 +663,128 @@ async def today(profile: Profile = Depends(current_profile), db: AsyncSession = 
     subjects = subjects_for(profile.grade, profile.birth_year)
     return {
         "returning": bool(rows) or bool(homework),
-        "suggestions": today_suggestions(rows, grade, subjects, homework),
+        "suggestions": today_suggestions(
+            rows, grade, subjects, homework, books={s: book_for(profile, s) for s in subjects}
+        ),
     }
+
+
+# ---------------------------------------------------------------- textbook chapters
+
+
+def chapters_out(profile: Profile, subject: str, rows: dict[str, Mastery]) -> dict:
+    """The learner's textbook for this subject and grade, chapter by chapter, with the chapter
+    and lesson the class is on now (calendar week, moved by what the learner or parent picked)."""
+    grade = learner_grade(profile.grade, profile.birth_year)
+    series = profile.book_series if profile.book_series in bk.SERIES else bk.DEFAULT_SERIES
+    pos = book_for(profile, subject)
+    out = {
+        "subject": subject,
+        "series": series,
+        "series_name": bk.SERIES[series],
+        "all_series": [{"code": c, "name": n} for c, n in bk.SERIES.items()],
+        "grade": grade,
+        "week": bk.school_week(),
+        "offset": int((profile.study_offset or {}).get(subject, 0)),
+        "picked": subject in (profile.study_offset or {}),
+        "current": None,
+        "chapters": [],
+    }
+    if pos is None:
+        return out
+    graph = get_graph(subject)
+    out["week"] = pos.week
+    if pos.chapter and pos.lesson:
+        out["current"] = {"chapter": pos.chapter.code, "lesson": pos.lesson.n}
+    for c in pos.chapters:
+        first, last = c.weeks
+        status = "done" if last < pos.week else "upcoming" if first > pos.week else "current"
+        out["chapters"].append(
+            {
+                "code": c.code,
+                "n": c.n,
+                "name": c.name,
+                "volume": c.volume,
+                "weeks": list(c.weeks),
+                "status": status,
+                "lessons": [
+                    {
+                        "n": ls.n,
+                        "name": ls.name,
+                        "weeks": list(ls.weeks),
+                        "skills": [
+                            {
+                                "code": code,
+                                "name": graph.by_code[code].name,
+                                "level": mm.level(rows.get(code)),
+                            }
+                            for code in ls.skills
+                            if code in graph.by_code
+                        ],
+                    }
+                    for ls in c.lessons
+                ],
+            }
+        )
+    return out
+
+
+class PositionIn(BaseModel):
+    subject: str = SubjectField
+    # The chapter the class is on now; null: follow the school calendar again.
+    chapter: str | None = Field(default=None, max_length=32)
+
+
+async def _set_position(db: AsyncSession, profile: Profile, body: PositionIn) -> dict:
+    subject = require_subject(profile, subject_or_404(body.subject))
+    offsets = dict(profile.study_offset or {})
+    if body.chapter is None:
+        offsets.pop(subject, None)
+    else:
+        grade = learner_grade(profile.grade, profile.birth_year)
+        try:
+            offsets[subject] = bk.offset_for(subject, profile.book_series, grade, body.chapter)
+        except KeyError as e:
+            raise HTTPException(404, "chapter_not_found") from e
+    profile.study_offset = offsets
+    await db.commit()
+    return chapters_out(profile, subject, await mastery_rows(db, profile.id))
+
+
+@router.get("/learning/chapters")
+async def my_chapters(
+    profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db), subject: str = "math"
+) -> dict:
+    return chapters_out(profile, subject_or_404(subject), await mastery_rows(db, profile.id))
+
+
+@router.post("/learning/position")
+async def set_my_position(
+    body: PositionIn, profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    """ "Trên lớp con đang học chương…": practice and suggestions start from that chapter."""
+    return await _set_position(db, profile, body)
+
+
+@router.get("/parent/profiles/{profile_id}/chapters")
+async def child_chapters(
+    profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db), subject: str = "math"
+) -> dict:
+    return chapters_out(profile, subject_or_404(subject), await mastery_rows(db, profile.id))
+
+
+@router.post("/parent/profiles/{profile_id}/position")
+async def set_child_position(
+    body: PositionIn, profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    return await _set_position(db, profile, body)
 
 
 # ---------------------------------------------------------------- progress and reports
 
 
-def _progress(rows: dict[str, Mastery], grade: int, subject: str = "math") -> dict:
+def _progress(rows: dict[str, Mastery], profile: Profile, subject: str = "math") -> dict:
+    grade = learner_grade(profile.grade, profile.birth_year)
     graph = get_graph(subject)
     skills = []
     counts = dict.fromkeys(mm.LEVEL_NAMES, 0)
@@ -563,7 +793,7 @@ def _progress(rows: dict[str, Mastery], grade: int, subject: str = "math") -> di
         lv = mm.level(m)
         counts[lv] += 1
         skills.append(s.as_dict() | mastery_out(s.code, m))
-    p = pools(graph, rows, grade)
+    p = pools(graph, rows, grade, book=book_for(profile, subject))
     next_steps = [
         {"skill": s.code, "name": s.name, "reason": reason}
         for reason in ("weak", "current", "review")
@@ -578,7 +808,7 @@ async def my_progress(
 ) -> dict:
     """The learner's skill map ("Progress and skill map" screen) for one subject."""
     rows = await mastery_rows(db, profile.id)
-    return _progress(rows, learner_grade(profile.grade, profile.birth_year), subject_or_404(subject))
+    return _progress(rows, profile, subject_or_404(subject))
 
 
 @router.get("/parent/profiles/{profile_id}/progress")
@@ -586,7 +816,7 @@ async def child_progress(
     profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db), subject: str = "math"
 ) -> dict:
     rows = await mastery_rows(db, profile.id)
-    return _progress(rows, learner_grade(profile.grade, profile.birth_year), subject_or_404(subject))
+    return _progress(rows, profile, subject_or_404(subject))
 
 
 @router.post("/parent/profiles/{profile_id}/homework", status_code=201)
@@ -780,6 +1010,6 @@ async def child_report(
         "skills_practiced": [skill_line(c) for c in practiced],
         "strengths": strengths,
         "weak": weak[:5],
-        "next_steps": _progress(rows, grade, subject)["next_steps"],
+        "next_steps": _progress(rows, profile, subject)["next_steps"],
         "homework": {k: hw_status[k] for k in ("open", "overdue", "done")},
     }

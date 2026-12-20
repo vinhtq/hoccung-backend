@@ -5,7 +5,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -16,6 +16,7 @@ from app.chat.budget import get_budget, record_turn
 from app.config import get_settings
 from app.db.models import Assignment, AuthSession, Conversation, Item, Message, Profile
 from app.db.session import get_db, sessionmaker
+from app.learning import books as bk
 from app.learning.select import current_term, learner_grade, taught
 from app.learning.skills import READY_SUBJECTS, find_skill, get_graph
 from app.learning.subjects import require_subject, school_level
@@ -87,9 +88,21 @@ def profile_block(p: Profile, subject: str, mode: str) -> str:
         f"mode: {mode}",
         "homework_full_solution: not_allowed",
     ]
-    later = later_topics(subject, learner_grade(p.grade, p.birth_year), current_term())
-    if later:
-        lines.append("not_taught_yet: " + "; ".join(later))
+    grade = learner_grade(p.grade, p.birth_year)
+    pos = bk.position(subject, p.book_series, grade, int((p.study_offset or {}).get(subject, 0)))
+    if pos is not None and pos.chapter and pos.lesson:
+        lines.append(f"textbook: {bk.SERIES[pos.series]}")
+        lines.append(
+            f"class_is_on: chương {pos.chapter.n} «{pos.chapter.name}», "
+            f"bài {pos.lesson.n} «{pos.lesson.name}» (start from here when the learner has no topic in mind)"
+        )
+        upcoming = [ls.name for ls in pos.next_lessons(40)]
+        if upcoming:
+            lines.append("not_taught_yet (later lessons of this grade): " + "; ".join(upcoming))
+    else:
+        later = later_topics(subject, grade, current_term())
+        if later:
+            lines.append("not_taught_yet: " + "; ".join(later))
     notes = (p.memory or {}).get("notes") or []
     if notes:
         lines.append(
@@ -101,7 +114,7 @@ def profile_block(p: Profile, subject: str, mode: str) -> str:
 
 async def _own_conversation(db: AsyncSession, conversation_id: str, profile: Profile) -> Conversation:
     conv = await db.get(Conversation, conversation_id)
-    if conv is None or conv.profile_id != profile.id:
+    if conv is None or conv.profile_id != profile.id or conv.deleted_at:
         raise HTTPException(404, "conversation_not_found")
     return conv
 
@@ -128,15 +141,29 @@ async def create_conversation(
 
 @router.get("/conversations")
 async def list_conversations(
-    profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+    profile: Profile = Depends(current_profile),
+    db: AsyncSession = Depends(get_db),
+    limit: int = Query(default=20, ge=1, le=50),
+    before: datetime | None = None,
 ) -> list[dict]:
-    rows = await db.scalars(
-        select(Conversation)
-        .where(Conversation.profile_id == profile.id)
-        .order_by(Conversation.updated_at.desc())
-        .limit(50)
-    )
+    """The learner's recent sessions, newest first, `limit` at a time. For the next page pass
+    `before` = the last one's updated_at; fewer than `limit` back means there are no more."""
+    q = select(Conversation).where(Conversation.profile_id == profile.id, Conversation.deleted_at.is_(None))
+    if before is not None:
+        q = q.where(Conversation.updated_at < before)
+    rows = await db.scalars(q.order_by(Conversation.updated_at.desc(), Conversation.id.desc()).limit(limit))
     return [conversation_out(c) for c in rows]
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: str, profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    """Remove a session from "Gần đây". A soft delete: parents' reports and reported answers keep it."""
+    conv = await _own_conversation(db, conversation_id, profile)
+    conv.deleted_at = datetime.now(UTC)
+    await db.commit()
+    return {"ok": True}
 
 
 @router.get("/conversations/{conversation_id}")
