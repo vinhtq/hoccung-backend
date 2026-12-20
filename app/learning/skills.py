@@ -21,12 +21,14 @@ class Skill:
     prereqs: tuple[str, ...]
     order: int  # position in the programme, used to pick "the next topic"
     math_basis: tuple[str, ...] = ()  # maths skills a science topic leans on (informational)
+    term: int = 1  # school semester the topic is taught in: 1 (Sep–mid-Jan) or 2 (mid-Jan–May)
 
     def as_dict(self) -> dict:
         return {
             "code": self.code,
             "subject": self.subject,
             "grade": self.grade,
+            "term": self.term,
             "name": self.name,
             "prereqs": list(self.prereqs),
             "math_basis": list(self.math_basis),
@@ -47,6 +49,8 @@ class SkillGraph:
             missing = [p for p in s.prereqs if p not in self.by_code]
             if missing:
                 raise ValueError(f"{s.code}: unknown prerequisites {missing}")
+            if s.term not in (1, 2):
+                raise ValueError(f"{s.code}: term must be 1 or 2")
             if s.code not in GENERATORS:
                 raise ValueError(f"{s.code}: no question generator")
         # No cycles: depth-first search over prerequisites.
@@ -86,6 +90,7 @@ def get_graph(subject: str = "math") -> SkillGraph:
             prereqs=tuple(s.get("prereqs") or ()),
             order=i,
             math_basis=tuple(s.get("math_basis") or ()),
+            term=int(s.get("term", 1)),
         )
         for i, s in enumerate(raw["skills"])
     ]

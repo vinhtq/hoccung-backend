@@ -72,7 +72,10 @@ class FakeProvider:
             yield StepDone(response_id=response_id, text="", tool_calls=[call], usage=usage)
             return
 
-        text = "Câu hỏi hay đó! Trước khi mình gợi ý, bạn đã thử bước nào rồi?"
+        text = (
+            "Câu hỏi hay đó! Trước khi mình gợi ý, bạn đã thử bước nào rồi?"
+            '\n\n```suggest\n["Mình chưa biết bắt đầu từ đâu", "Cho mình một ví dụ"]\n```'
+        )
         for word in text.split(" "):
             yield TextDelta(word + " ")
         yield StepDone(response_id=self._id(), text=text, usage=usage)

@@ -24,6 +24,7 @@ from app.account.security import (
 from app.config import get_settings
 from app.db.models import AuthSession, Family, LoginToken, Profile, User
 from app.db.session import get_db
+from app.learning.subjects import school_level, subjects_for
 
 router = APIRouter(prefix="/v1", tags=["account"])
 
@@ -90,6 +91,9 @@ def profile_out(p: Profile) -> dict:
         "grade": p.grade,
         "avatar": p.avatar,
         "kids_mode": age <= 10,
+        # Subjects for this learner's grade; the clients list only these (app/learning/subjects.py).
+        "subjects": subjects_for(p.grade, p.birth_year),
+        "school_level": school_level(p.grade, p.birth_year),
     }
 
 

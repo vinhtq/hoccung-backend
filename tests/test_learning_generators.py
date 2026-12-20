@@ -1,8 +1,11 @@
+from datetime import UTC, datetime
+
 import pytest
 
+from app.chat.routes import later_topics
 from app.db.models import Mastery
 from app.learning.generators import GENERATORS, generate
-from app.learning.select import homework_picks, learner_grade, pools
+from app.learning.select import current_term, homework_picks, learner_grade, pools
 from app.learning.skills import READY_SUBJECTS, Skill, SkillGraph, check_all, get_graph
 
 GRAPH = get_graph()
@@ -90,3 +93,45 @@ def test_strong_skills_leave_the_current_pool():
     rows = {s.code: _m(s.code, 0.95) for s in GRAPH.skills if s.grade <= 3}
     current = pools(GRAPH, rows, 3)["current"]
     assert current and all(s.grade == 4 for s in current)
+
+
+DEC = datetime(2026, 12, 20, tzinfo=UTC)
+FEB = datetime(2027, 2, 10, tzinfo=UTC)
+
+
+def test_school_term_and_grade_follow_the_school_year():
+    assert current_term(datetime(2026, 9, 5, tzinfo=UTC)) == 1
+    assert current_term(DEC) == 1
+    assert current_term(datetime(2027, 1, 10, tzinfo=UTC)) == 1
+    assert current_term(FEB) == 2
+    assert current_term(datetime(2027, 7, 1, tzinfo=UTC)) == 2  # summer: the whole grade is done
+    # Born 2019: grade 2 for the whole 2026–27 school year, not grade 3 from January.
+    assert learner_grade(None, 2019, DEC) == 2
+    assert learner_grade(None, 2019, FEB) == 2
+    assert learner_grade(None, 2019, datetime(2027, 9, 6, tzinfo=UTC)) == 3
+
+
+def test_semester_two_topics_wait_until_semester_two():
+    term2 = {s.code for s in GRAPH.skills if s.grade == 2 and s.term == 2}
+    assert "m2.mul_div_2_5" in term2
+    dec = {p.skill.code for p in homework_picks(GRAPH, {}, 2, 20, now=DEC)}
+    assert not dec & term2
+    assert "m2.add_sub_100_carry" in dec
+    feb = {p.skill.code for p in homework_picks(GRAPH, {}, 2, 20, now=FEB)}
+    assert feb & term2
+
+
+def test_semester_two_topics_come_once_semester_one_is_strong():
+    strong = {
+        s.code: _m(s.code, 0.99, 10) for s in GRAPH.skills if s.grade < 2 or (s.grade == 2 and s.term == 1)
+    }
+    for m in strong.values():
+        m.due_at = datetime(2030, 1, 1, tzinfo=UTC)
+    current = pools(GRAPH, strong, 2, DEC)["current"]
+    assert current and all(s.grade == 2 and s.term == 2 for s in current)
+
+
+def test_chat_lists_topics_not_taught_yet():
+    assert "Phép nhân, phép chia (bảng 2, bảng 5)" in later_topics("math", 2, 1)
+    assert later_topics("math", 2, 2) == []
+    assert later_topics("english", 2, 1) == []

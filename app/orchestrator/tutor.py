@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.llm.base import LLMError, ModelSpec, Provider, StepDone, TextDelta, ToolOutput, Usage
-from app.orchestrator.tools import TOOL_LABELS, TOOLS, call_tool
+from app.orchestrator.tools import TOOL_LABELS, TOOLS, ToolContext, call_tool
 
 SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
 CACHE_KEY = "hoccung-tutor-v2"
@@ -50,6 +50,7 @@ async def run_turn(
     max_tool_rounds: int,
     result: TurnResult,
     note: str | None = None,
+    tool_context: ToolContext | None = None,
 ) -> AsyncIterator[dict]:
     """Yield UI events; fill `result` as it goes so the caller can persist it afterwards.
 
@@ -91,7 +92,7 @@ async def run_turn(
         for call in done.tool_calls:
             label = TOOL_LABELS.get(call.name, call.name)
             yield {"type": "tool", "name": call.name, "label": label, "status": "running"}
-            output = await call_tool(call.name, call.arguments)
+            output = await call_tool(call.name, call.arguments, tool_context)
             result.tool_calls.append({"name": call.name, "arguments": call.arguments, "output": output})
             yield {"type": "tool", "name": call.name, "label": label, "status": "done", "output": output}
             outputs.append(ToolOutput(call_id=call.call_id, output=output))

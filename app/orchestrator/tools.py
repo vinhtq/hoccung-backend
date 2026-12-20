@@ -1,6 +1,8 @@
 """Tools the tutor can call. Definitions are sent in a fixed order so the prompt prefix stays cacheable."""
 
 import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 from app.sci import math as sci_math
 from app.sci.runner import run_math
@@ -47,12 +49,64 @@ TOOLS: list[dict] = [
             "additionalProperties": False,
         },
     },
+    {
+        "type": "function",
+        "name": "remember",
+        "description": (
+            "Save one short note about how this learner learns, so later sessions know them: a mistake "
+            "they keep making, an explanation or example that worked, what they enjoy, a goal. The learner "
+            "and their parent can see the notes. Never personal details (address, school, phone, family "
+            "matters, health). Save only what will still matter next week."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["mistake", "what_works", "interest", "goal"]},
+                "note": {"type": "string", "description": "Vietnamese, at most 120 characters"},
+            },
+            "required": ["kind", "note"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "make_homework",
+        "description": (
+            "Create a short homework set focused on one skill (a code from the LEARNER PROFILE, e.g. "
+            "m2.add_sub_100_carry), with automatically checked questions. Use it after explaining a "
+            "weak skill, when the learner agrees to practise it. It appears in their Bài tập list."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "skill": {"type": "string", "description": "Skill code"},
+                "count": {"type": "integer", "description": "Number of questions, 3 to 10"},
+            },
+            "required": ["skill", "count"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
-TOOL_LABELS = {"sympy_tool": "Đang kiểm tra bằng SymPy", "safety_flag": "Đang báo cho phụ huynh"}
+TOOL_LABELS = {
+    "sympy_tool": "Đang kiểm tra bằng SymPy",
+    "safety_flag": "Đang báo cho phụ huynh",
+    "remember": "Đang ghi nhớ",
+    "make_homework": "Đang tạo bài tập",
+}
 
 
-async def call_tool(name: str, arguments_json: str) -> str:
+@dataclass
+class ToolContext:
+    """What tools that touch the learner's data need; given by the chat service."""
+
+    remember: Callable[[str, str], Awaitable[str]]
+    make_homework: Callable[[str, int], Awaitable[str]]
+
+
+async def call_tool(name: str, arguments_json: str, ctx: ToolContext | None = None) -> str:
     try:
         args = json.loads(arguments_json)
     except json.JSONDecodeError:
@@ -71,4 +125,17 @@ async def call_tool(name: str, arguments_json: str) -> str:
     if name == "safety_flag":
         # Stored with the message (tool_calls) by the chat service; the alert is sent from there.
         return "ok: the parent will be told. Keep caring for the learner; pause the lesson."
+    if name in ("remember", "make_homework") and ctx is None:
+        return "tool error: not available here"
+    if name == "remember":
+        note = str(args.get("note", "")).strip()[:120]
+        if not note:
+            return "tool error: empty note"
+        return await ctx.remember(str(args.get("kind", "what_works")), note)
+    if name == "make_homework":
+        try:
+            count = max(3, min(10, int(args.get("count", 5))))
+        except (TypeError, ValueError):
+            count = 5
+        return await ctx.make_homework(str(args.get("skill", "")).strip(), count)
     return f"tool error: unknown tool {name}"

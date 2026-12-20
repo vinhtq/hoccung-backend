@@ -36,6 +36,7 @@ from app.learning import mastery as mm
 from app.learning.generators import VERSION
 from app.learning.select import Pick, homework_picks, learner_grade, next_pick, pools, root_cause
 from app.learning.skills import READY_SUBJECTS, Skill, find_skill, get_graph
+from app.learning.subjects import require_subject, subjects_for
 from app.sci.runner import run_generate, run_grade
 
 router = APIRouter(prefix="/v1", tags=["learning"])
@@ -215,8 +216,9 @@ async def practice_next(
     rows = await mastery_rows(db, profile.id)
     if body.skill:
         pick = Pick(skill_or_404(body.skill), "current")
+        require_subject(profile, pick.skill.subject)
     else:
-        graph = get_graph(subject_or_404(body.subject))
+        graph = get_graph(require_subject(profile, subject_or_404(body.subject)))
         pick = next_pick(graph, rows, learner_grade(profile.grade, profile.birth_year))
     (item,) = await make_items(db, profile, [pick], rows)
     await db.commit()
@@ -374,7 +376,7 @@ async def _create_homework(
     db: AsyncSession, profile: Profile, body: HomeworkIn, created_by: str, user_id: str | None
 ) -> Assignment:
     focus = skill_or_404(body.skill) if body.skill else None
-    subject = focus.subject if focus else subject_or_404(body.subject)
+    subject = require_subject(profile, focus.subject if focus else subject_or_404(body.subject))
     rows = await mastery_rows(db, profile.id)
     picks = homework_picks(
         get_graph(subject), rows, learner_grade(profile.grade, profile.birth_year), body.count, focus=focus
@@ -480,6 +482,71 @@ async def homework_detail(
     return homework_summary(hw, list(attempts)) | {"items": items}
 
 
+# ---------------------------------------------------------------- today's suggestions
+
+TODAY_TEXT = {
+    # label on the button, then what the learner "says" to the tutor when they tap it
+    "weak": ("Luyện lại: {name}", "Mình còn yếu phần «{name}». Giúp mình luyện lại từng bước nhé!"),
+    "review": ("Ôn lại: {name}", "Mình muốn ôn lại «{name}» cho nhớ lâu. Cho mình vài câu nhé!"),
+    "current": ("Học tiếp: {name}", "Mình muốn học tiếp phần «{name}». Bắt đầu từ ví dụ dễ nhé!"),
+}
+
+
+def today_suggestions(
+    rows: dict[str, Mastery], grade: int, subjects: list[str], homework: list[dict], limit: int = 4
+) -> list[dict]:
+    """What to do now, for the chat's start screen: unfinished homework first, then a weak skill,
+    a review that is due, and the next topic (plan §4.5), at most one of each kind per subject."""
+    out: list[dict] = []
+    open_hw = sorted(
+        (h for h in homework if h["status"] != "done"),
+        key=lambda h: (h["status"] != "overdue", h["due_at"]),
+    )
+    for h in open_hw[:2]:
+        out.append(
+            {
+                "kind": "homework",
+                "subject": h["subject"],
+                "homework_id": h["id"],
+                "label": f"Làm tiếp bài tập: {h['title']} ({h['done']}/{h['total']} câu)",
+                "overdue": h["status"] == "overdue",
+            }
+        )
+    by_subject = {s: pools(get_graph(s), rows, grade) for s in subjects if s in READY_SUBJECTS}
+    touched = {s for s in by_subject if any(c in get_graph(s).by_code for c in rows)}
+    for kind in ("weak", "review", "current"):
+        for subject, p in by_subject.items():
+            if kind == "current" and subject not in touched and touched:
+                continue  # a returning learner: next topics only in the subjects they use
+            if not p[kind]:
+                continue
+            skill = p[kind][0]
+            label, prompt = TODAY_TEXT[kind]
+            out.append(
+                {
+                    "kind": kind,
+                    "subject": subject,
+                    "skill": skill.code,
+                    "label": label.format(name=skill.name),
+                    "prompt": prompt.format(name=skill.name),
+                }
+            )
+    return out[:limit]
+
+
+@router.get("/learning/today")
+async def today(profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)) -> dict:
+    """Suggestions for the start of a session, so the tutor opens with what to do next."""
+    rows = await mastery_rows(db, profile.id)
+    homework = [homework_summary(hw, a) for hw, a in await _homework_with_attempts(db, profile.id)]
+    grade = learner_grade(profile.grade, profile.birth_year)
+    subjects = subjects_for(profile.grade, profile.birth_year)
+    return {
+        "returning": bool(rows) or bool(homework),
+        "suggestions": today_suggestions(rows, grade, subjects, homework),
+    }
+
+
 # ---------------------------------------------------------------- progress and reports
 
 
@@ -568,6 +635,25 @@ async def _writing_lines(db: AsyncSession, profile_id: str, since: datetime) -> 
             }
         )
     return out
+
+
+@router.get("/parent/profiles/{profile_id}/notes")
+async def child_notes(profile: Profile = Depends(parent_profile)) -> list[dict]:
+    """What the tutor noted about the child to know them in later sessions (the `remember` tool)."""
+    return (profile.memory or {}).get("notes", [])
+
+
+@router.delete("/parent/profiles/{profile_id}/notes/{index}")
+async def delete_child_note(
+    index: int, profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db)
+) -> list[dict]:
+    notes = list((profile.memory or {}).get("notes", []))
+    if not 0 <= index < len(notes):
+        raise HTTPException(404, "note_not_found")
+    del notes[index]
+    profile.memory = {**(profile.memory or {}), "notes": notes}
+    await db.commit()
+    return notes
 
 
 @router.get("/parent/profiles/{profile_id}/report")

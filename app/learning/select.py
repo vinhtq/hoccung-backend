@@ -22,11 +22,30 @@ class Pick:
     reason: str  # weak | current | review
 
 
+def school_year_start(now: datetime | None = None) -> int:
+    """The calendar year the current school year began in (Vietnamese schools start in September)."""
+    now = now or datetime.now(UTC)
+    return now.year if now.month >= 9 else now.year - 1
+
+
+def current_term(now: datetime | None = None) -> int:
+    """The school semester: 1 from September to mid-January, 2 after that.
+
+    June to August counts as 2: the summer after a grade, when all of it has been taught.
+    """
+    now = now or datetime.now(UTC)
+    if now.month >= 9 or (now.month == 1 and now.day < 15):
+        return 1
+    return 2
+
+
 def learner_grade(grade: int | None, birth_year: int, now: datetime | None = None) -> int:
+    """The profile's grade, else estimated from the birth year by school year, not calendar year:
+    a child born in 2019 starts grade 1 in September 2025 and stays in it until the next September.
+    """
     if grade:
         return max(1, min(12, grade))
-    age = (now or datetime.now(UTC)).year - birth_year
-    return max(1, min(12, age - 5))
+    return max(1, min(12, school_year_start(now) - birth_year - 5))
 
 
 def root_cause(graph: SkillGraph, code: str, rows: dict[str, Mastery], grade: int) -> Skill | None:
@@ -41,8 +60,14 @@ def root_cause(graph: SkillGraph, code: str, rows: dict[str, Mastery], grade: in
     return min(candidates, key=lambda c: c[0])[1]
 
 
+def taught(s: Skill, grade: int, term: int) -> bool:
+    """Whether school has reached this topic: earlier grades, or this grade up to this semester."""
+    return s.grade < grade or (s.grade == grade and s.term <= term)
+
+
 def pools(graph: SkillGraph, rows: dict[str, Mastery], grade: int, now: datetime | None = None) -> dict:
     now = now or datetime.now(UTC)
+    term = current_term(now)
 
     def due(m: Mastery) -> datetime:
         d = m.due_at
@@ -76,21 +101,28 @@ def pools(graph: SkillGraph, rows: dict[str, Mastery], grade: int, now: datetime
     current = [
         s
         for s in graph.skills
-        if s.grade <= grade and mm.level(rows.get(s.code)) != "strong" and ready(s) and s not in weak
+        if taught(s, grade, term) and mm.level(rows.get(s.code)) != "strong" and ready(s) and s not in weak
     ]
     # The learner's own grade first, then the closest grades below.
     current.sort(key=lambda s: (grade - s.grade, s.order))
+    if not current:
+        # Everything taught so far is strong: move on to the rest of this grade, then the next one.
+        current = [s for s in graph.skills if s.grade == grade and not taught(s, grade, term) and ready(s)]
     if not current:
         current = [s for s in graph.skills if s.grade == min(grade + 1, 12) and ready(s)]
     return {"weak": weak, "current": current, "review": review}
 
 
 def next_pick(
-    graph: SkillGraph, rows: dict[str, Mastery], grade: int, rng: random.Random | None = None
+    graph: SkillGraph,
+    rows: dict[str, Mastery],
+    grade: int,
+    rng: random.Random | None = None,
+    now: datetime | None = None,
 ) -> Pick:
     """One skill for "practise next": weighted choice between non-empty pools."""
     rng = rng or random.Random()
-    p = pools(graph, rows, grade)
+    p = pools(graph, rows, grade, now)
     available = [(name, w) for name, w in HOMEWORK_MIX.items() if p[name]]
     if not available:
         return Pick(graph.skills[0], "current")
@@ -106,9 +138,10 @@ def homework_picks(
     grade: int,
     count: int,
     focus: Skill | None = None,
+    now: datetime | None = None,
 ) -> list[Pick]:
     """≈60% weak skills, 30% current topic, 10% review; short pools hand their share on."""
-    p = pools(graph, rows, grade)
+    p = pools(graph, rows, grade, now)
     mix = FOCUS_MIX if focus is not None else HOMEWORK_MIX
     want = {name: round(count * share) for name, share in mix.items()}
     want["current"] += count - sum(want.values())

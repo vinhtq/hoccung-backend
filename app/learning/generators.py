@@ -10,6 +10,7 @@ Prompts are Markdown with $…$ maths (KaTeX in the web app), in Vietnamese.
 """
 
 import random
+import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
@@ -47,6 +48,17 @@ def gen(code: str) -> Callable[[Generator], Generator]:
     return register
 
 
+def _answer_format(code: str, kind: str) -> str:
+    """The format hint. Primary maths shows only examples the grade knows
+    (phân số from lớp 4, số thập phân from lớp 5)."""
+    m = re.match(r"m(\d+)\.", code)
+    if kind == "number" and m and int(m.group(1)) <= 5:
+        return {4: "Viết một số, ví dụ 12 hoặc 3/4.", 5: "Viết một số, ví dụ 12, 3/4 hoặc 2,5."}.get(
+            int(m.group(1)), "Viết một số, ví dụ 12."
+        )
+    return grading.ANSWER_FORMAT[kind]
+
+
 def generate(code: str, difficulty: int, seed: int) -> dict:
     rng = random.Random(f"{code}:{difficulty}:{seed}")
     for _ in range(60):
@@ -54,7 +66,7 @@ def generate(code: str, difficulty: int, seed: int) -> dict:
             draft = GENERATORS[code](rng, difficulty)
         except (Reject, ZeroDivisionError):
             continue
-        draft.data.setdefault("answer_format", grading.ANSWER_FORMAT[draft.kind])
+        draft.data.setdefault("answer_format", _answer_format(code, draft.kind))
         check = grading.grade(draft.kind, draft.answer, draft.data, draft.answer["display"])
         if check["status"] == "graded" and check["correct"]:
             return asdict(draft)

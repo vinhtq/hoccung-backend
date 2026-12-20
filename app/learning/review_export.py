@@ -85,7 +85,8 @@ ORIGIN = {
 ASK_TEACHER = """\
 ## Thầy cô xem giúp
 
-1. Tên kỹ năng, lớp và thứ tự có đúng chương trình GDPT 2018 không? Thiếu kỹ năng quan trọng nào?
+1. Tên kỹ năng, lớp, học kì và thứ tự có đúng chương trình GDPT 2018 không? Thiếu kỹ năng quan trọng nào?
+   (Học cùng chỉ ra bài của học kì 2 từ giữa tháng 1, khi trường đã dạy tới.)
 2. Kỹ năng nền (điều kiện trước) có hợp lý không?
 3. Câu hỏi mẫu: đề có rõ, đúng thuật ngữ sách giáo khoa, số liệu có thực tế không? Đáp án có đúng không?
 4. Độ khó 1–2–3 có tăng dần hợp lý không?
@@ -139,7 +140,7 @@ def export(subject: str) -> tuple[str, str]:
         for s in by_grade[grade]:
             md.append(f"### {s.name}")
             md.append("")
-            meta = [f"Mã `{s.code}`"]
+            meta = [f"Mã `{s.code}`", f"Học kì {s.term}"]
             if s.prereqs:
                 meta.append(f"Cần trước: {', '.join(graph.by_code[p].name for p in s.prereqs)}")
             if s.math_basis:
@@ -167,6 +168,7 @@ def export(subject: str) -> tuple[str, str]:
                         {
                             "Môn": name,
                             "Lớp": grade,
+                            "Học kì": s.term,
                             "Mã kỹ năng": s.code,
                             "Kỹ năng": s.name,
                             "Độ khó": d,

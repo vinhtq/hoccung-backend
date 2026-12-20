@@ -8,18 +8,21 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.account.security import current_profile, current_session
 from app.chat.budget import get_budget, record_turn
 from app.config import get_settings
-from app.db.models import AuthSession, Conversation, Item, Message, Profile
+from app.db.models import Assignment, AuthSession, Conversation, Item, Message, Profile
 from app.db.session import get_db, sessionmaker
-from app.learning.skills import READY_SUBJECTS
-from app.learning.tutor_context import linked_item_lines, weak_skill_lines
+from app.learning.select import current_term, learner_grade, taught
+from app.learning.skills import READY_SUBJECTS, find_skill, get_graph
+from app.learning.subjects import require_subject, school_level
+from app.learning.tutor_context import learner_picture_lines, linked_item_lines
 from app.llm.base import LLMError
 from app.llm.routing import choose_model, get_provider
+from app.orchestrator.tools import ToolContext
 from app.orchestrator.tutor import TurnResult, run_turn
 
 log = logging.getLogger("hoccung.chat")
@@ -61,19 +64,37 @@ def conversation_out(c: Conversation) -> dict:
     }
 
 
+def later_topics(subject: str, grade: int, term: int) -> list[str]:
+    """This grade's topics that school only reaches in semester 2, while it is still semester 1."""
+    if subject not in READY_SUBJECTS:
+        return []
+    return [s.name for s in get_graph(subject).skills if s.grade == grade and not taught(s, grade, term)]
+
+
 def profile_block(p: Profile, subject: str, mode: str) -> str:
     age = datetime.now(UTC).year - p.birth_year
     lines = [
         f"name: {p.display_name}",
         f"age: {age}",
-        f"grade: {p.grade or 'unknown'}",
+        f"grade: {p.grade}"
+        if p.grade
+        else f"grade: about {learner_grade(None, p.birth_year)} (estimated from age)",
+        f"school_level: {school_level(p.grade, p.birth_year)}",
+        f"school_term: {current_term()}",
         f"kids_mode: {'yes' if age <= 10 else 'no'}",
         f"subject: {subject}",
         f"mode: {mode}",
         "homework_full_solution: not_allowed",
     ]
-    if p.memory:
-        lines.append("memory: " + json.dumps(p.memory, ensure_ascii=False))
+    later = later_topics(subject, learner_grade(p.grade, p.birth_year), current_term())
+    if later:
+        lines.append("not_taught_yet: " + "; ".join(later))
+    notes = (p.memory or {}).get("notes") or []
+    if notes:
+        lines.append(
+            "learner_notes (yours, from earlier sessions): "
+            + json.dumps([f"{n['kind']}: {n['text']}" for n in notes], ensure_ascii=False)
+        )
     return "\n".join(lines)
 
 
@@ -97,6 +118,7 @@ async def budget(
 async def create_conversation(
     body: ConversationIn, profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
 ) -> dict:
+    require_subject(profile, body.subject)
     conv = Conversation(profile_id=profile.id, subject=body.subject, mode=body.mode)
     db.add(conv)
     await db.commit()
@@ -140,6 +162,146 @@ async def report_wrong(
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- staying on the subject
+
+OFF_TOPIC = "[off_topic]"  # the tutor starts an off-topic reply with this (system prompt, rule 8)
+
+
+def strip_off_topic(text: str) -> str:
+    return text.replace(OFF_TOPIC, "", 1).lstrip()
+
+
+class OffTopicCut:
+    """Hides the off-topic marker from the stream: holds back the first characters until it is
+    clear whether the reply starts with it."""
+
+    def __init__(self) -> None:
+        self.head = ""
+        self.decided = False
+        self.off_topic = False
+
+    def feed(self, text: str) -> str:
+        if self.decided:
+            return text
+        self.head += text
+        start = self.head.lstrip()
+        if len(start) < len(OFF_TOPIC) and OFF_TOPIC.startswith(start):
+            return ""  # could still be the marker
+        self.decided = True
+        if start.startswith(OFF_TOPIC):
+            self.off_topic = True
+            return strip_off_topic(start)
+        return self.head
+
+    def flush(self) -> str:
+        if self.decided:
+            return ""
+        self.decided = True
+        return self.head
+
+
+def is_off_topic(m: Message) -> bool:
+    return any(t.get("name") == "off_topic" for t in (m.tool_calls or []))
+
+
+def _was_canned(m: Message) -> bool:
+    return m.model == "canned"
+
+
+SUBJECT_VI = {
+    "math": "Toán",
+    "physics": "Vật lí",
+    "chemistry": "Hoá học",
+    "english": "Tiếng Anh",
+    "literature": "Ngữ văn",
+    "programming": "Lập trình",
+}
+
+
+async def _canned_reply(
+    conv_id: str, user_msg_id: str, subject: str, profile_id: str, family_status: str, tier
+):
+    """After two off-topic replies in a row: a fixed answer, no AI call and no AI turn used."""
+    name = SUBJECT_VI.get(subject, subject)
+    text = (
+        f"Ở đây mình chỉ cùng bạn luyện học môn {name} thôi nhé. 😊 "
+        "Bạn có câu hỏi hay bài tập nào về môn này không?"
+        f'\n\n```suggest\n["Cho mình một bài {name} vừa sức", "Mình muốn ôn lại bài cũ"]\n```'
+    )
+    yield _sse({"type": "start", "user_message_id": user_msg_id, "tier": tier})
+    yield _sse({"type": "delta", "text": text})
+    async with sessionmaker()() as db2:
+        reply = Message(
+            conversation_id=conv_id,
+            role="assistant",
+            content=text,
+            tool_calls=[{"name": "off_topic", "arguments": "{}", "output": ""}],
+            tier=tier,
+            model="canned",
+            input_tokens=0,
+            cached_tokens=0,
+            output_tokens=0,
+            cost_usd=0.0,
+        )
+        db2.add(reply)
+        await db2.commit()
+        budget = await get_budget(db2, profile_id, family_status)
+    yield _sse({"type": "done", "message_id": reply.id, "budget": budget.as_dict()})
+
+
+# ---------------------------------------------------------------- tools that touch the learner's data
+
+MAX_NOTES = 15
+MAX_TUTOR_HOMEWORK_PER_DAY = 3
+
+
+def tool_context(profile_id: str, subject: str) -> ToolContext:
+    async def remember(kind: str, note: str) -> str:
+        async with sessionmaker()() as db:
+            p = await db.get(Profile, profile_id)
+            if p is None:
+                return "tool error: no learner"
+            notes = [n for n in (p.memory or {}).get("notes", []) if n.get("text") != note]
+            notes.append(
+                {"kind": kind, "text": note, "subject": subject, "at": datetime.now(UTC).isoformat()}
+            )
+            p.memory = {**(p.memory or {}), "notes": notes[-MAX_NOTES:]}
+            await db.commit()
+        return "ok: saved"
+
+    async def make_homework(skill: str, count: int) -> str:
+        from app.learning.routes import HomeworkIn, _create_homework  # avoids an import cycle
+
+        found = find_skill(skill)
+        if found is None or found.subject != subject:
+            return "tool error: unknown skill code for this subject (use one from the LEARNER PROFILE)"
+        async with sessionmaker()() as db:
+            p = await db.get(Profile, profile_id)
+            if p is None:
+                return "tool error: no learner"
+            today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+            made = await db.scalar(
+                select(func.count())
+                .select_from(Assignment)
+                .where(
+                    Assignment.profile_id == profile_id,
+                    Assignment.created_by == "tutor",
+                    Assignment.created_at >= today,
+                )
+            )
+            if made >= MAX_TUTOR_HOMEWORK_PER_DAY:
+                return "not created: already 3 homework sets made in chat today. Suggest the Bài tập list."
+            try:
+                hw = await _create_homework(
+                    db, p, HomeworkIn(subject=subject, count=count, skill=skill, due_in_days=3), "tutor", None
+                )
+            except HTTPException as e:
+                return f"tool error: {e.detail} (use a skill code of this subject from the LEARNER PROFILE)"
+            return f"ok: homework «{hw.title}» with {count} questions is in the learner's Bài tập list."
+
+    return ToolContext(remember=remember, make_homework=make_homework)
+
+
 def _sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
@@ -168,6 +330,8 @@ async def send_message(
         )
     ).all()
     history = [{"role": m.role, "content": m.content} for m in previous]
+    replies = [m for m in previous if m.role == "assistant"]
+    canned = len(replies) >= 2 and all(is_off_topic(m) for m in replies[-2:]) and not _was_canned(replies[-1])
     user_msg = Message(conversation_id=conv.id, role="user", content=body.text)
     db.add(user_msg)
     if conv.title is None:
@@ -177,17 +341,27 @@ async def send_message(
 
     age = datetime.now(UTC).year - profile.birth_year
     model = choose_model(subject=conv.subject, text=body.text, tier=tier, age=age)
-    extra = await weak_skill_lines(db, profile.id, conv.subject) if conv.subject in READY_SUBJECTS else []
+    extra = (
+        await learner_picture_lines(db, profile.id, conv.subject) if conv.subject in READY_SUBJECTS else []
+    )
     if conv.item_id:
         item = await db.get(Item, conv.item_id)
         if item is not None:
             extra += await linked_item_lines(db, item, profile.id)
     block = "\n".join([profile_block(profile, conv.subject, conv.mode), *extra])
-    profile_id, conv_id = profile.id, conv.id
+    profile_id, conv_id, subject = profile.id, conv.id, conv.subject
+
+    if canned:
+        return StreamingResponse(
+            _canned_reply(conv_id, user_msg.id, subject, profile_id, family_status, tier),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     async def events():
         result = TurnResult()
         yield _sse({"type": "start", "user_message_id": user_msg.id, "tier": tier})
+        cut = OffTopicCut()
         try:
             async for event in run_turn(
                 provider=get_provider(),
@@ -198,13 +372,24 @@ async def send_message(
                 saver=tier == "saver",
                 max_tool_rounds=s.max_tool_rounds,
                 result=result,
+                tool_context=tool_context(profile_id, subject),
             ):
+                if event["type"] == "delta":
+                    event = {"type": "delta", "text": cut.feed(event["text"])}
+                    if not event["text"]:
+                        continue
                 yield _sse(event)
+            rest = cut.flush()
+            if rest:
+                yield _sse({"type": "delta", "text": rest})
         except LLMError as e:
             log.warning("tutor turn failed: %s", e)
             yield _sse({"type": "error", "code": "ai_unavailable"})
             return
         cost = result.usage.cost_usd(model.price)
+        if cut.off_topic:
+            result.text = strip_off_topic(result.text)
+            result.tool_calls.append({"name": "off_topic", "arguments": "{}", "output": ""})
         # The request's DB session may already be closed while streaming, so open a new one.
         async with sessionmaker()() as db2:
             reply = Message(

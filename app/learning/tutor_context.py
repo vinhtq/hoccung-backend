@@ -6,6 +6,7 @@ other turn: a model that holds the answer can let it slip, so it simply doesn't 
 """
 
 import json
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,16 +17,77 @@ from app.learning.skills import find_skill, get_graph
 
 WEAK_SKILLS_SHOWN = 3
 ANSWERS_SHOWN = 3
+MISTAKES_SHOWN = 3
 
 
-async def weak_skill_lines(db: AsyncSession, profile_id: str, subject: str = "math") -> list[str]:
+def _pct(m: Mastery) -> str:
+    return f"{m.correct}/{m.attempts} đúng" if m.attempts else "chưa làm"
+
+
+async def learner_picture_lines(
+    db: AsyncSession, profile_id: str, subject: str = "math", now: datetime | None = None
+) -> list[str]:
+    """What practice and homework show about the learner in this subject, so the tutor knows them:
+    weak skills (with their latest mistakes), skills on the way, strong ones, reviews that are due.
+    Skill codes are given so the tutor can make focused homework (make_homework)."""
+    now = now or datetime.now(UTC)
     graph = get_graph(subject)
-    rows = (await db.scalars(select(Mastery).where(Mastery.profile_id == profile_id))).all()
-    weak = sorted(
-        (m for m in rows if mm.level(m) == "weak" and m.skill in graph.by_code), key=lambda m: m.p_known
-    )
-    names = [graph.by_code[m.skill].name for m in weak[:WEAK_SKILLS_SHOWN]]
-    return [f"weak_skills: {'; '.join(names)}"] if names else []
+    rows = [
+        m
+        for m in (await db.scalars(select(Mastery).where(Mastery.profile_id == profile_id))).all()
+        if m.skill in graph.by_code
+    ]
+    if not rows:
+        return ["practice_history: none yet in this subject"]
+    by_level: dict[str, list[Mastery]] = {}
+    for m in sorted(rows, key=lambda m: m.p_known):
+        by_level.setdefault(mm.level(m), []).append(m)
+
+    def name(m: Mastery) -> str:
+        return f"{graph.by_code[m.skill].name} [{m.skill}]"
+
+    lines: list[str] = []
+    weak = by_level.get("weak", [])[:WEAK_SKILLS_SHOWN]
+    if weak:
+        lines.append("weak_skills: " + "; ".join(f"{name(m)} ({_pct(m)})" for m in weak))
+        wrong = (
+            await db.scalars(
+                select(Attempt)
+                .where(
+                    Attempt.profile_id == profile_id,
+                    Attempt.skill.in_([m.skill for m in weak]),
+                    Attempt.correct.is_(False),
+                )
+                .order_by(Attempt.created_at.desc())
+                .limit(MISTAKES_SHOWN)
+            )
+        ).all()
+        if wrong:
+            mistakes = [
+                {
+                    "skill": graph.by_code[a.skill].name,
+                    "answer": a.response[:60],
+                    "grader": (a.feedback or "")[:120],
+                    "wrong_step": a.error_step,
+                }
+                for a in wrong
+            ]
+            lines.append("recent_mistakes: " + json.dumps(mistakes, ensure_ascii=False))
+    learning = by_level.get("learning", [])[:3]
+    if learning:
+        lines.append("improving_skills: " + "; ".join(f"{name(m)} ({_pct(m)})" for m in learning))
+    strong = list(reversed(by_level.get("strong", [])))[:3]
+    if strong:
+        lines.append("strong_skills: " + "; ".join(graph.by_code[m.skill].name for m in strong))
+
+    def due(m: Mastery) -> datetime | None:
+        d = m.due_at
+        return d if d is None or d.tzinfo else d.replace(tzinfo=UTC)
+
+    review = [m for m in rows if m.attempts and due(m) and due(m) <= now][:3]
+    if review:
+        lines.append("review_due: " + "; ".join(name(m) for m in review))
+    return lines
 
 
 async def linked_item_lines(db: AsyncSession, item: Item, profile_id: str) -> list[str]:
