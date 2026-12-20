@@ -9,6 +9,7 @@ Difficulty: 1 = first contact, 2 = standard, 3 = harder (still within the grade)
 Prompts are Markdown with $…$ maths (KaTeX in the web app), in Vietnamese.
 """
 
+import math
 import random
 import re
 from collections.abc import Callable
@@ -20,7 +21,7 @@ import sympy as sp
 
 from app.learning import grading
 
-VERSION = 1
+VERSION = 2  # 2: questions about a figure carry it (data.figure)
 x, y = sp.symbols("x y")
 
 
@@ -139,6 +140,27 @@ def calc(
         raise Reject
     shown = tex or vn_ops(expr, times)
     return Draft(f"{ask}: ${shown}$", "number", number(key, decimal=decimal))
+
+
+def figure(points: dict, **parts) -> dict:
+    """A figure drawn under the question (data.figure), same spec as the tutor's `geometry` visual:
+    points name → [x, y] (y up); polygons, segments, dashed, arrows ([from, to], head at `to`),
+    right_angles ([p, vertex, q]), seg_labels ([a, b, text]: a side's length), hide (unnamed points),
+    names (shown name of a point, e.g. F2 → F')."""
+    spec: dict = {
+        "type": "geometry",
+        "points": {k: [round(float(x), 3), round(float(y), 3)] for k, (x, y) in points.items()},
+    }
+    spec.update({k: v for k, v in parts.items() if v})
+    return spec
+
+
+def clock_figure(hour: int, minute: int) -> dict:
+    return {"type": "clock", "hour": hour, "minute": minute}
+
+
+def cm(v) -> str:
+    return f"{dec_str(sp.Rational(v))} cm"
 
 
 def nz(rng: random.Random, a: int, b: int) -> int:
@@ -355,10 +377,23 @@ def _(rng, d):
     sides = [rng.randint(2, 9) if d == 1 else rng.randint(5, 25) for _ in range(n)]
     names = "ABCDE"[: n + 1]
     parts = ", ".join(f"{names[i]}{names[i + 1]} = {s}\\,\\text{{cm}}" for i, s in enumerate(sides))
-    return ask_number(
-        f"Đường gấp khúc ${names}$ có ${parts}$. Độ dài đường gấp khúc ${names}$ là bao nhiêu xăng-ti-mét?",
+    draft = ask_number(
+        f"Đường gấp khúc ${names}$ có ${parts}$ (xem hình). "
+        f"Độ dài đường gấp khúc ${names}$ là bao nhiêu xăng-ti-mét?",
         sum(sides),
     )
+    # A zigzag, each piece drawn to its length.
+    pts, xy = {names[0]: (0.0, 0.0)}, (0.0, 0.0)
+    for i, s in enumerate(sides):
+        a = math.radians(35 if i % 2 == 0 else -35)
+        xy = (xy[0] + s * math.cos(a), xy[1] + s * math.sin(a))
+        pts[names[i + 1]] = xy
+    draft.data["figure"] = figure(
+        pts,
+        segments=[[names[i], names[i + 1]] for i in range(n)],
+        seg_labels=[[names[i], names[i + 1], f"{s} cm"] for i, s in enumerate(sides)],
+    )
+    return draft
 
 
 @gen("m2.clock")
@@ -366,15 +401,16 @@ def _(rng, d):
     r = rng.random()
     if d == 1 and r < 0.3:
         return ask_number("Một ngày có bao nhiêu giờ?", 24)
-    if r < 0.5:
+    if r < 0.55:
+        # Read the clock in the picture: o'clock, then half and quarter past (lớp 2).
         h = rng.randint(1, 12)
-        if rng.random() < 0.5:
-            return ask_number(f"Kim ngắn chỉ số {h}, kim dài chỉ số 12. Đồng hồ chỉ mấy giờ?", h)
-        return ask_number(
-            f"Kim ngắn chỉ giữa số {h} và số {h % 12 + 1}, kim dài chỉ số 6. "
-            f"Đồng hồ chỉ {h} giờ bao nhiêu phút?",
-            30,
-        )
+        minute = 0 if d == 1 else rng.choice([0, 15, 30])
+        if minute == 0:
+            draft = ask_number("Đồng hồ trong hình chỉ mấy giờ?", h)
+        else:
+            draft = ask_number(f"Đồng hồ trong hình chỉ {h} giờ bao nhiêu phút?", minute)
+        draft.data["figure"] = clock_figure(h, minute)
+        return draft
     if r < 0.75:
         h = rng.randint(13, 23)
         return ask_number(f"{h} giờ còn gọi là mấy giờ chiều (hoặc tối)?", h - 12)
@@ -654,7 +690,18 @@ def _(rng, d):
     if rng.random() < 0.5:
         a, h = _dec(rng, 2, 20, places), _dec(rng, 2, 15, places)
         key = a * h / 2
-        q = f"Một hình tam giác có độ dài đáy ${dec_tex(a)}$ cm và chiều cao ${dec_tex(h)}$ cm."
+        q = f"Hình tam giác $ABC$ có độ dài đáy $BC = {dec_tex(a)}$ cm và chiều cao $AH = {dec_tex(h)}$ cm."
+        foot = float(a) * rng.uniform(0.25, 0.75)
+        fig = figure(
+            {"A": (foot, h), "B": (0, 0), "C": (a, 0), "H": (foot, 0)},
+            polygons=[["A", "B", "C"]],
+            dashed=[["A", "H"]],
+            right_angles=[["A", "H", "C"]],
+            seg_labels=[["B", "C", cm(a)], ["A", "H", cm(h)]],
+        )
+        return Draft(
+            f"{q} Tính diện tích (đơn vị cm²).", "number", number(key, decimal=True), {"figure": fig}
+        )
     else:
         a, b, h = _dec(rng, 4, 20, places), _dec(rng, 2, 15, places), _dec(rng, 2, 12, places)
         if a == b:
@@ -662,10 +709,18 @@ def _(rng, d):
         a, b = max(a, b), min(a, b)
         key = (a + b) * h / 2
         q = (
-            f"Một hình thang có hai đáy dài ${dec_tex(a)}$ cm và ${dec_tex(b)}$ cm, "
-            f"chiều cao ${dec_tex(h)}$ cm."
+            f"Hình thang $ABCD$ có hai đáy $DC = {dec_tex(a)}$ cm và $AB = {dec_tex(b)}$ cm, "
+            f"chiều cao $AH = {dec_tex(h)}$ cm."
         )
-    return Draft(f"{q} Tính diện tích (đơn vị cm²).", "number", number(key, decimal=True))
+        left = float(a - b) * rng.uniform(0.2, 0.8)
+        fig = figure(
+            {"A": (left, h), "B": (left + float(b), h), "C": (a, 0), "D": (0, 0), "H": (left, 0)},
+            polygons=[["A", "B", "C", "D"]],
+            dashed=[["A", "H"]],
+            right_angles=[["A", "H", "C"]],
+            seg_labels=[["D", "C", cm(a)], ["A", "B", cm(b)], ["A", "H", cm(h)]],
+        )
+    return Draft(f"{q} Tính diện tích (đơn vị cm²).", "number", number(key, decimal=True), {"figure": fig})
 
 
 # ---------------------------------------------------------------- Lớp 6
@@ -990,19 +1045,28 @@ def _(rng, d):
         a, b, _c = rng.choice(triples)
         key = sp.sqrt(a**2 + b**2)
         q = f"có $AB = {a}$ cm, $AC = {b}$ cm. Tính $BC$ (cm)."
+        labels = [["A", "B", f"{a} cm"], ["A", "C", f"{b} cm"], ["B", "C", "?"]]
     elif d == 2:
         a, b, c = rng.choice(triples)
         key = sp.sqrt(c**2 - a**2)
         q = f"có $AB = {a}$ cm, $BC = {c}$ cm. Tính $AC$ (cm)."
+        labels = [["A", "B", f"{a} cm"], ["B", "C", f"{c} cm"], ["A", "C", "?"]]
     else:
         a, b = rng.randint(1, 9), rng.randint(1, 9)
         key = sp.sqrt(a**2 + b**2)
         q = f"có $AB = {a}$ cm, $AC = {b}$ cm. Tính $BC$ (cm)."
+        labels = [["A", "B", f"{a} cm"], ["A", "C", f"{b} cm"], ["B", "C", "?"]]
+    fig = figure(
+        {"A": (0, 0), "B": (0, a), "C": (b, 0)},
+        polygons=[["A", "B", "C"]],
+        right_angles=[["B", "A", "C"]],
+        seg_labels=labels,
+    )
     return Draft(
         f"Tam giác $ABC$ vuông tại $A$ {q}",
         "number",
         number(key),
-        {"answer_format": "Viết số đo, có thể dùng căn, ví dụ 13 hoặc 2√5."},
+        {"answer_format": "Viết số đo, có thể dùng căn, ví dụ 13 hoặc 2√5.", "figure": fig},
     )
 
 

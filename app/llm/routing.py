@@ -33,9 +33,15 @@ def models(settings: Settings | None = None) -> dict[str, ModelSpec]:
     }
 
 
-def choose_model(*, subject: str, text: str, tier: str, age: int) -> ModelSpec:
+def choose_model(*, subject: str, text: str, tier: str, age: int, stuck: bool = False) -> ModelSpec:
+    """`stuck`: the learner has said twice in a row they do not understand; a fresh explanation
+    is worth the stronger model (full tier only)."""
     m = models()
-    if tier == "saver" or age <= 10:
+    if tier == "saver":
+        return m["cheap"]
+    if stuck:
+        return m["strong"]
+    if age <= 10:
         return m["cheap"]
     lowered = text.lower()
     if subject in _HARD_SUBJECTS and (len(text) > 220 or any(w in lowered for w in _HARD_WORDS)):

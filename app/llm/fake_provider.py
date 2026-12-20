@@ -54,7 +54,17 @@ class FakeProvider:
             yield StepDone(response_id=self._id(), text=text, usage=usage)
             return
 
-        last_user = next((i["content"] for i in reversed(input_items or []) if i.get("role") == "user"), "")
+        items = input_items or []
+        if items and items[-1].get("role") == "developer" and "has just opened" in items[-1]["content"]:
+            text = (  # the session opener (coach.opening_note): the tutor speaks first
+                "Chào bạn! Hôm nay mình cùng ôn phép cộng có nhớ nhé. Bạn thử tính: $8 + 5 = ?$"
+                '\n\n```suggest\n["13", "Mình muốn hỏi bài khác", "Ôn phép trừ"]\n```'
+            )
+            for word in text.split(" "):
+                yield TextDelta(word + " ")
+            yield StepDone(response_id=self._id(), text=text, usage=usage)
+            return
+        last_user = next((i["content"] for i in reversed(items) if i.get("role") == "user"), "")
         match = _EQUATION.search(last_user)
         if match or "giải" in last_user.lower():
             expr = match.group(1).strip() if match else "x^2 - 4 = 0"

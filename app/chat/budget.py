@@ -78,14 +78,17 @@ async def get_budget(db: AsyncSession, profile_id: str, family_status: str) -> B
     )
 
 
-async def record_turn(db: AsyncSession, profile_id: str, tier: str, cost_usd: float) -> None:
+async def record_turn(
+    db: AsyncSession, profile_id: str, tier: str, cost_usd: float, count: bool = True
+) -> None:
+    """Adds the cost; `count` False (the tutor's session opener) uses no turn of the learner's."""
     day = budget_day()
     row = await _row(db, profile_id, day)
     if row is None:
         row = DailyUsage(profile_id=profile_id, day=day, full_turns=0, saver_turns=0, cost_usd=0.0)
         db.add(row)
-    if tier == "full":
+    if count and tier == "full":
         row.full_turns += 1
-    else:
+    elif count:
         row.saver_turns += 1
     row.cost_usd += cost_usd

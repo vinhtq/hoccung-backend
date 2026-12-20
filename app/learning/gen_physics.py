@@ -14,7 +14,7 @@ import random
 
 import sympy as sp
 
-from app.learning.generators import Draft, Reject, dec_str, gen
+from app.learning.generators import Draft, Reject, dec_str, figure, gen
 
 R = sp.Rational
 G = 10  # m/s², as Vietnamese textbooks use in exercises
@@ -422,6 +422,34 @@ def _(rng, d):
     )
 
 
+def lever_figure(d1, d2, left: str, right: str) -> dict:
+    """A beam on a fulcrum O, a force pulling down at each end, the two arms labelled."""
+    a, b = float(d1), float(d2)
+    drop = max(a, b) * 0.45
+    tip = max(a, b) * 0.12
+    return figure(
+        {
+            "A": (-a, 0),
+            "O": (0, 0),
+            "B": (b, 0),
+            "A1": (-a, -drop),
+            "B1": (b, -drop),
+            "P": (-tip, -tip * 1.6),
+            "Q": (tip, -tip * 1.6),
+        },
+        segments=[["A", "B"]],
+        polygons=[["O", "P", "Q"]],
+        arrows=[["A", "A1"], ["B", "B1"]],
+        seg_labels=[
+            ["A", "O", f"{dec_str(sp.Rational(d1))} m"],
+            ["O", "B", f"{dec_str(sp.Rational(d2))} m"],
+            ["A", "A1", left],
+            ["B", "B1", right],
+        ],
+        hide=["A1", "B1", "P", "Q"],
+    )
+
+
 @gen("p8.lever")
 def _(rng, d):
     if d == 1:
@@ -430,13 +458,16 @@ def _(rng, d):
         F2 = R(F1 * d1, d2)
         if F2.q != 1:
             raise Reject
-        return ask(
-            f"Một đòn bẩy cân bằng. Lực F1 = {F1} N cách điểm tựa {d1} m. Lực F2 cách điểm tựa {d2} m. Tính F2.",
+        draft = ask(
+            f"Một đòn bẩy cân bằng (xem hình). Lực F1 = {F1} N cách điểm tựa {d1} m. "
+            f"Lực F2 cách điểm tựa {d2} m. Tính F2.",
             F2,
             "N",
             [],
             "F1.d1 = F2.d2",
         )
+        draft.data["figure"] = lever_figure(d1, d2, f"F1 = {F1} N", "F2 = ?")
+        return draft
     if d == 2:
         F, cm = rng.choice([10, 20, 25, 50]), rng.choice([20, 30, 40, 50, 80])
         return ask(
@@ -451,7 +482,7 @@ def _(rng, d):
         R(rng.choice([2, 3, 5]), 10),
         R(rng.choice([10, 12, 15, 20]), 10),
     )
-    return ask(
+    draft = ask(
         f"Dùng xà beng để bẩy một vật có khối lượng {m} kg. Vật cách điểm tựa {num(d1)} m, tay đặt cách điểm tựa "
         f"{num(d2)} m. Tính lực tối thiểu tay cần tác dụng.",
         10 * m * d1 / d2,
@@ -459,6 +490,8 @@ def _(rng, d):
         [],
         "P.d1 = F.d2, P = 10.m",
     )
+    draft.data["figure"] = lever_figure(d1, d2, f"P ({m} kg)", "F = ?")
+    return draft
 
 
 # ---------------------------------------------------------------- lớp 9
@@ -616,13 +649,43 @@ def _(rng, d):
     )
 
 
+def lens_figure(f: int, dist, height: str | None) -> dict:
+    """Principal axis, the lens at O with its foci F and F', the object AB standing on the axis.
+    Heights are not to scale (a 2 cm object 60 cm away would be a dot)."""
+    d = float(dist)
+    left, right = -d - f * 0.4, max(2.2 * f, 0.4 * d)  # the image is not drawn: keep the right side short
+    lens = (right - left) * 0.2
+    obj = lens * 0.8
+    labels = [["B", "O", f"d = {num(dist)} cm"]]  # f would not fit between O and F'; the text gives it
+    if height:
+        labels.append(["B", "A", height])
+    return figure(
+        {
+            "X1": (left, 0),
+            "X2": (right, 0),
+            "O": (0, 0),
+            "L1": (0, lens),
+            "L2": (0, -lens),
+            "F": (-f, 0),
+            "F2": (f, 0),
+            "B": (-d, 0),
+            "A": (-d, obj),
+        },
+        segments=[["X1", "X2"]],
+        arrows=[["O", "L1"], ["O", "L2"], ["B", "A"]],
+        seg_labels=labels,
+        hide=["X1", "X2", "L1", "L2"],
+        names={"F2": "F'"},
+    )
+
+
 @gen("p9.thin_lens")
 def _(rng, d):
     f = rng.choice([10, 12, 15, 20])
     dist = rng.choice([2, 3, 4]) * f if d < 3 else rng.choice([R(3, 2), R(5, 2), R(5, 4)]) * f
     image = sp.Rational(dist * f) / (dist - f)
     if d == 1:
-        return ask(
+        draft = ask(
             f"Một vật đặt trước thấu kính hội tụ có tiêu cự {f} cm, cách thấu kính {num(dist)} cm. "
             f"Ảnh thật cách thấu kính bao nhiêu?",
             image,
@@ -630,8 +693,10 @@ def _(rng, d):
             ["m"],
             "1/f = 1/d + 1/d'",
         )
+        draft.data["figure"] = lens_figure(f, dist, None)
+        return draft
     h = rng.choice([1, 2, 3, 4])
-    return ask(
+    draft = ask(
         f"Một vật cao {h} cm đặt vuông góc với trục chính của thấu kính hội tụ tiêu cự {f} cm, cách thấu kính {num(dist)} cm. "
         f"Tính chiều cao của ảnh.",
         h * image / dist,
@@ -639,6 +704,8 @@ def _(rng, d):
         ["mm"],
         "1/f = 1/d + 1/d', h'/h = d'/d",
     )
+    draft.data["figure"] = lens_figure(f, dist, f"{h} cm")
+    return draft
 
 
 # ---------------------------------------------------------------- lớp 10

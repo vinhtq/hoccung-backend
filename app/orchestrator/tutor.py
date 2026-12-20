@@ -26,8 +26,9 @@ class TurnResult:
 
 
 def build_input(
-    profile_block: str, history: list[dict], user_text: str, saver: bool, note: str | None = None
+    profile_block: str, history: list[dict], user_text: str | None, saver: bool, note: str | None = None
 ) -> list[dict]:
+    """`user_text` None: the tutor speaks first (the session opener), led by `note`."""
     # Stable prefix first (instructions + tools live outside `input`), then the per-learner block.
     items: list[dict] = [{"role": "developer", "content": f"LEARNER PROFILE\n{profile_block}"}]
     items += history[-HISTORY_ITEMS:]
@@ -35,7 +36,8 @@ def build_input(
         items.append({"role": "developer", "content": SAVER_NOTE})
     if note:
         items.append({"role": "developer", "content": note})
-    items.append({"role": "user", "content": user_text})
+    if user_text is not None:
+        items.append({"role": "user", "content": user_text})
     return items
 
 
@@ -45,7 +47,7 @@ async def run_turn(
     model: ModelSpec,
     profile_block: str,
     history: list[dict],
-    user_text: str,
+    user_text: str | None,
     saver: bool,
     max_tool_rounds: int,
     result: TurnResult,

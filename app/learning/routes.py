@@ -115,6 +115,7 @@ def item_out(item: Item, state: dict | None = None) -> dict:
         "answer_format": item.data.get("answer_format"),
         "units": item.data.get("units"),
         "passage": item.data.get("passage"),  # Ngữ văn: the text the question is about
+        "figure": item.data.get("figure"),  # drawn under the question (geometry or clock)
         "steps": bool(item.data.get("steps")),
         "difficulty": item.difficulty,
     }

@@ -188,3 +188,21 @@ def test_a_topic_can_set_its_own_number(monkeypatch):
     clock = replace(skills.find_skill("m2.clock"), strong_after=3)
     monkeypatch.setattr(skills, "find_skill", lambda code: clock)
     assert mm.strong_after("m2.clock") == 3
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["m2.broken_line", "m2.clock", "m5.area_triangle_trapezoid", "m8.pythagoras", "p8.lever", "p9.thin_lens"],
+)
+def test_questions_about_a_figure_carry_it(code):
+    figures = [generate(code, d, s)["data"].get("figure") for d in (1, 2, 3) for s in range(12)]
+    shown = [f for f in figures if f]
+    assert shown, code
+    for f in shown:
+        assert f["type"] in ("geometry", "clock")
+        if f["type"] == "geometry":
+            names = set(f["points"])
+            for key in ("segments", "dashed", "arrows", "seg_labels", "polygons", "right_angles"):
+                for part in f.get(key, []):
+                    ends = part[:2] if key == "seg_labels" else part
+                    assert set(ends) <= names, (code, key, part)

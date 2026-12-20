@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,7 @@ from app.learning.subjects import require_subject, school_level
 from app.learning.tutor_context import learner_picture_lines, linked_item_lines
 from app.llm.base import LLMError
 from app.llm.routing import choose_model, get_provider
+from app.orchestrator.coach import opening_note, stuck_note, stuck_streak
 from app.orchestrator.tools import ToolContext
 from app.orchestrator.tutor import TurnResult, run_turn
 
@@ -306,6 +307,93 @@ def _sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+async def _context_block(db: AsyncSession, profile: Profile, conv: Conversation) -> str:
+    """The LEARNER PROFILE block: settings, what practice shows, and a linked question if any."""
+    extra = (
+        await learner_picture_lines(db, profile.id, conv.subject) if conv.subject in READY_SUBJECTS else []
+    )
+    if conv.item_id:
+        item = await db.get(Item, conv.item_id)
+        if item is not None:
+            extra += await linked_item_lines(db, item, profile.id)
+    return "\n".join([profile_block(profile, conv.subject, conv.mode), *extra])
+
+
+async def _tutor_events(
+    *,
+    model,
+    block: str,
+    history: list[dict],
+    user_text: str | None,
+    note: str | None,
+    tier: str,
+    conv_id: str,
+    profile_id: str,
+    subject: str,
+    family_status: str,
+    user_message_id: str | None,
+    count_turn: bool = True,
+):
+    """Streams one tutor reply as SSE and saves it with its cost."""
+    s = get_settings()
+    result = TurnResult()
+    yield _sse({"type": "start", "user_message_id": user_message_id, "tier": tier})
+    cut = OffTopicCut()
+    try:
+        async for event in run_turn(
+            provider=get_provider(),
+            model=model,
+            profile_block=block,
+            history=history,
+            user_text=user_text,
+            saver=tier == "saver",
+            max_tool_rounds=s.max_tool_rounds,
+            result=result,
+            note=note,
+            tool_context=tool_context(profile_id, subject),
+        ):
+            if event["type"] == "delta":
+                event = {"type": "delta", "text": cut.feed(event["text"])}
+                if not event["text"]:
+                    continue
+            yield _sse(event)
+        rest = cut.flush()
+        if rest:
+            yield _sse({"type": "delta", "text": rest})
+    except LLMError as e:
+        log.warning("tutor turn failed: %s", e)
+        yield _sse({"type": "error", "code": "ai_unavailable"})
+        return
+    cost = result.usage.cost_usd(model.price)
+    if cut.off_topic:
+        result.text = strip_off_topic(result.text)
+        result.tool_calls.append({"name": "off_topic", "arguments": "{}", "output": ""})
+    # The request's DB session may already be closed while streaming, so open a new one.
+    async with sessionmaker()() as db2:
+        reply = Message(
+            conversation_id=conv_id,
+            role="assistant",
+            content=result.text,
+            tool_calls=result.tool_calls,
+            tier=tier,
+            model=result.model,
+            input_tokens=result.usage.input,
+            cached_tokens=result.usage.cached,
+            output_tokens=result.usage.output,
+            cost_usd=cost,
+        )
+        db2.add(reply)
+        await record_turn(db2, profile_id, tier, cost, count=count_turn)
+        await db2.commit()
+        new_budget = await get_budget(db2, profile_id, family_status)
+    if any(t["name"] == "safety_flag" for t in result.tool_calls):
+        log.warning("safety flag raised for profile %s (parent alert to be sent)", profile_id)
+    yield _sse({"type": "done", "message_id": reply.id, "budget": new_budget.as_dict()})
+
+
 @router.post("/conversations/{conversation_id}/messages")
 async def send_message(
     conversation_id: str,
@@ -314,7 +402,6 @@ async def send_message(
     profile: Profile = Depends(current_profile),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    s = get_settings()
     conv = await _own_conversation(db, conversation_id, profile)
     family_status = session.user.family.status
     if family_status in ("paused", "cancelled"):
@@ -332,6 +419,8 @@ async def send_message(
     history = [{"role": m.role, "content": m.content} for m in previous]
     replies = [m for m in previous if m.role == "assistant"]
     canned = len(replies) >= 2 and all(is_off_topic(m) for m in replies[-2:]) and not _was_canned(replies[-1])
+    # Stuck for several messages in a row: the tutor must change how it explains (coach.py).
+    streak = stuck_streak([m.content for m in previous if m.role == "user"] + [body.text])
     user_msg = Message(conversation_id=conv.id, role="user", content=body.text)
     db.add(user_msg)
     if conv.title is None:
@@ -339,81 +428,73 @@ async def send_message(
     conv.updated_at = datetime.now(UTC)
     await db.commit()
 
-    age = datetime.now(UTC).year - profile.birth_year
-    model = choose_model(subject=conv.subject, text=body.text, tier=tier, age=age)
-    extra = (
-        await learner_picture_lines(db, profile.id, conv.subject) if conv.subject in READY_SUBJECTS else []
-    )
-    if conv.item_id:
-        item = await db.get(Item, conv.item_id)
-        if item is not None:
-            extra += await linked_item_lines(db, item, profile.id)
-    block = "\n".join([profile_block(profile, conv.subject, conv.mode), *extra])
-    profile_id, conv_id, subject = profile.id, conv.id, conv.subject
-
     if canned:
         return StreamingResponse(
-            _canned_reply(conv_id, user_msg.id, subject, profile_id, family_status, tier),
+            _canned_reply(conv.id, user_msg.id, conv.subject, profile.id, family_status, tier),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers=SSE_HEADERS,
         )
-
-    async def events():
-        result = TurnResult()
-        yield _sse({"type": "start", "user_message_id": user_msg.id, "tier": tier})
-        cut = OffTopicCut()
-        try:
-            async for event in run_turn(
-                provider=get_provider(),
-                model=model,
-                profile_block=block,
-                history=history,
-                user_text=body.text,
-                saver=tier == "saver",
-                max_tool_rounds=s.max_tool_rounds,
-                result=result,
-                tool_context=tool_context(profile_id, subject),
-            ):
-                if event["type"] == "delta":
-                    event = {"type": "delta", "text": cut.feed(event["text"])}
-                    if not event["text"]:
-                        continue
-                yield _sse(event)
-            rest = cut.flush()
-            if rest:
-                yield _sse({"type": "delta", "text": rest})
-        except LLMError as e:
-            log.warning("tutor turn failed: %s", e)
-            yield _sse({"type": "error", "code": "ai_unavailable"})
-            return
-        cost = result.usage.cost_usd(model.price)
-        if cut.off_topic:
-            result.text = strip_off_topic(result.text)
-            result.tool_calls.append({"name": "off_topic", "arguments": "{}", "output": ""})
-        # The request's DB session may already be closed while streaming, so open a new one.
-        async with sessionmaker()() as db2:
-            reply = Message(
-                conversation_id=conv_id,
-                role="assistant",
-                content=result.text,
-                tool_calls=result.tool_calls,
-                tier=tier,
-                model=result.model,
-                input_tokens=result.usage.input,
-                cached_tokens=result.usage.cached,
-                output_tokens=result.usage.output,
-                cost_usd=cost,
-            )
-            db2.add(reply)
-            await record_turn(db2, profile_id, tier, cost)
-            await db2.commit()
-            new_budget = await get_budget(db2, profile_id, family_status)
-        if any(t["name"] == "safety_flag" for t in result.tool_calls):
-            log.warning("safety flag raised for profile %s (parent alert to be sent)", profile_id)
-        yield _sse({"type": "done", "message_id": reply.id, "budget": new_budget.as_dict()})
-
+    age = datetime.now(UTC).year - profile.birth_year
+    model = choose_model(subject=conv.subject, text=body.text, tier=tier, age=age, stuck=streak >= 2)
+    block = await _context_block(db, profile, conv)
     return StreamingResponse(
-        events(),
+        _tutor_events(
+            model=model,
+            block=block,
+            history=history,
+            user_text=body.text,
+            note=stuck_note(streak),
+            tier=tier,
+            conv_id=conv.id,
+            profile_id=profile.id,
+            subject=conv.subject,
+            family_status=family_status,
+            user_message_id=user_msg.id,
+        ),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers=SSE_HEADERS,
+    )
+
+
+@router.post("/conversations/{conversation_id}/start")
+async def start_conversation(
+    conversation_id: str,
+    session: AuthSession = Depends(current_session),
+    profile: Profile = Depends(current_profile),
+    db: AsyncSession = Depends(get_db),
+):
+    """The tutor speaks first in a new session: a concrete thing to work on from what practice
+    shows, or, opened from a question, where the learner's attempt went wrong. Uses no turn of the
+    learner's (only its cost is counted). 204 when the session already has messages, or when the
+    learner has no AI turns left (the app then shows its own greeting)."""
+    conv = await _own_conversation(db, conversation_id, profile)
+    family_status = session.user.family.status
+    if family_status in ("paused", "cancelled"):
+        raise HTTPException(402, "plan_inactive")
+    tier = (await get_budget(db, profile.id, family_status)).tier
+    has_messages = await db.scalar(select(func.count()).where(Message.conversation_id == conv.id))
+    if tier is None or has_messages:
+        return Response(status_code=204)
+    conv.updated_at = datetime.now(UTC)
+    await db.commit()
+    age = datetime.now(UTC).year - profile.birth_year
+    model = choose_model(subject=conv.subject, text="", tier=tier, age=age)
+    block = await _context_block(db, profile, conv)
+    return StreamingResponse(
+        _tutor_events(
+            model=model,
+            block=block,
+            history=[],
+            user_text=None,
+            note=opening_note(linked=conv.item_id is not None),
+            tier=tier,
+            conv_id=conv.id,
+            profile_id=profile.id,
+            subject=conv.subject,
+            family_status=family_status,
+            user_message_id=None,
+            count_turn=False,
+        ),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
     )
