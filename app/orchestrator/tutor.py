@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.llm.base import LLMError, ModelSpec, Provider, StepDone, TextDelta, ToolOutput, Usage
+from app.orchestrator.arith import checked_note
 from app.orchestrator.tools import TOOL_LABELS, TOOLS, ToolContext, call_tool
 
 SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
@@ -36,6 +37,12 @@ def build_input(
         items.append({"role": "developer", "content": SAVER_NOTE})
     if note:
         items.append({"role": "developer", "content": note})
+    # Sums in the learner's message or the tutor's last question, worked out here: saves the model
+    # a sympy_tool round (2–3 s) on most primary maths turns.
+    last_tutor = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), None)
+    checked = checked_note(user_text, last_tutor if isinstance(last_tutor, str) else None)
+    if checked:
+        items.append({"role": "developer", "content": checked})
     if user_text is not None:
         items.append({"role": "user", "content": user_text})
     return items

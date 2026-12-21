@@ -69,7 +69,7 @@ async def test_off_topic_twice_then_a_canned_reply_without_the_ai(client, monkey
     r3 = await client.post(url, json={"text": "Bạn thích phim gì?"})
     assert "chỉ cùng bạn luyện học môn Toán" in sse_text(r3.text)
     assert ai.calls == 2  # the third answer did not call the AI
-    await client.post(url, json={"text": "2 + 2 bằng mấy?"})
+    await client.post(url, json={"text": "Có 2 bạn, thêm 2 bạn nữa là mấy bạn?"})
     assert ai.calls == 3  # and the next message goes to the AI again
 
     msgs = (await client.get(f"/v1/conversations/{conv['id']}")).json()["messages"]

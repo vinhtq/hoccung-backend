@@ -76,7 +76,7 @@ async def test_stuck_learner_gets_a_different_explanation(client, monkeypatch):
 
     monkeypatch.setattr(chat_routes, "run_turn", spy)
     conv = await start(client)
-    for text in ["8 + 5 bằng mấy", "mình không hiểu", "vẫn chưa hiểu"]:
+    for text in ["Lan có 8 quả, thêm 5 quả là mấy quả?", "mình không hiểu", "vẫn chưa hiểu"]:
         r = await client.post(f"/v1/conversations/{conv}/messages", json={"text": text})
         assert r.status_code == 200
     notes = [n for n, _ in seen]

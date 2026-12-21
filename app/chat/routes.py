@@ -25,6 +25,8 @@ from app.learning.tutor_context import learner_picture_lines, linked_item_lines
 from app.llm.base import LLMError
 from app.llm.routing import choose_model, get_provider
 from app.orchestrator.coach import opening_note, stuck_note, stuck_streak
+from app.orchestrator.faq import fact_reply, find_fact
+from app.orchestrator.quick import quick_reply
 from app.orchestrator.tools import ToolContext
 from app.orchestrator.tutor import TurnResult, run_turn
 
@@ -247,16 +249,21 @@ SUBJECT_VI = {
 }
 
 
-async def _canned_reply(
-    conv_id: str, user_msg_id: str, subject: str, profile_id: str, family_status: str, tier
-):
-    """After two off-topic replies in a row: a fixed answer, no AI call and no AI turn used."""
+def off_topic_text(subject: str) -> str:
     name = SUBJECT_VI.get(subject, subject)
-    text = (
+    return (
         f"Ở đây mình chỉ cùng bạn luyện học môn {name} thôi nhé. 😊 "
         "Bạn có câu hỏi hay bài tập nào về môn này không?"
         f'\n\n```suggest\n["Cho mình một bài {name} vừa sức", "Mình muốn ôn lại bài cũ"]\n```'
     )
+
+
+async def _canned_reply(
+    conv_id: str, user_msg_id: str, text: str, profile_id: str, family_status: str, tier, kind: str
+):
+    """A reply the server writes itself: no AI call, no waiting, no AI turn used.
+    kind: off_topic (after two off-topic replies), quick (a sum or thanks), faq (a fixed fact)."""
+    started = time.monotonic()
     yield _sse({"type": "start", "user_message_id": user_msg_id, "tier": tier})
     yield _sse({"type": "delta", "text": text})
     async with sessionmaker()() as db2:
@@ -264,9 +271,11 @@ async def _canned_reply(
             conversation_id=conv_id,
             role="assistant",
             content=text,
-            tool_calls=[{"name": "off_topic", "arguments": "{}", "output": ""}],
+            tool_calls=[{"name": kind, "arguments": "{}", "output": ""}],
             tier=tier,
             model="canned",
+            first_token_ms=int((time.monotonic() - started) * 1000),
+            total_ms=int((time.monotonic() - started) * 1000),
             input_tokens=0,
             cached_tokens=0,
             output_tokens=0,
@@ -462,9 +471,19 @@ async def send_message(
     conv.updated_at = datetime.now(UTC)
     await db.commit()
 
-    if canned:
+    # Known or obvious answers need no AI (quick.py, faq.py): a plain sum, the right answer to the
+    # tutor's sum, thanks, or a fact teachers checked.
+    fixed, kind = (off_topic_text(conv.subject), "off_topic") if canned else (None, "")
+    if fixed is None:
+        last_tutor = replies[-1].content if replies else None
+        fixed = quick_reply(conv.subject, body.text, last_tutor, linked_question=conv.item_id is not None)
+        kind = "quick"
+    if fixed is None and not conv.item_id:
+        fact = find_fact(body.text, conv.subject, learner_grade(profile.grade, profile.birth_year))
+        fixed, kind = (fact_reply(fact), "faq") if fact else (None, "")
+    if fixed is not None:
         return StreamingResponse(
-            _canned_reply(conv.id, user_msg.id, conv.subject, profile.id, family_status, tier),
+            _canned_reply(conv.id, user_msg.id, fixed, profile.id, family_status, tier, kind),
             media_type="text/event-stream",
             headers=SSE_HEADERS,
         )

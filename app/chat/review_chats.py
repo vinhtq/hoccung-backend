@@ -43,6 +43,18 @@ def _clean(text: str, names: list[str], limit: int = 600) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+FIXED_KINDS = (("quick", "phép tính / cảm ơn"), ("faq", "câu kiến thức"), ("off_topic", "ngoài lề"))
+
+
+def _fixed(rows: list, kind: str) -> int:
+    """Replies the server wrote itself (no AI) of one kind."""
+    return sum(
+        1
+        for m, _, _ in rows
+        if m.model == "canned" and any(t.get("name") == kind for t in m.tool_calls or [])
+    )
+
+
 def _pct(values: list[int], p: float) -> str:
     if not values:
         return "–"
@@ -85,6 +97,7 @@ async def build(days: int) -> str:
         f"- Chữ đầu tiên hiện ra sau: trung vị {_pct(first, 0.5)}, 90% dưới {_pct(first, 0.9)}",
         f"- Cả câu trả lời xong sau: trung vị {_pct(total, 0.5)}, 90% dưới {_pct(total, 0.9)}",
         f"- Báo sai: {sum(1 for m in replies if m.reported_wrong)} câu · lỗi phía app: {len(errors)}",
+        "- Trả lời ngay không cần AI: " + ", ".join(f"{label} {_fixed(rows, k)}" for k, label in FIXED_KINDS),
         "",
     ]
 
