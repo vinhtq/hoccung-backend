@@ -18,12 +18,14 @@ from app.config import get_settings
 from app.db.models import Assignment, AuthSession, ClientError, Conversation, Item, Message, Profile
 from app.db.session import get_db, sessionmaker
 from app.learning import books as bk
+from app.learning.rewards import award_star
 from app.learning.select import current_term, learner_grade, taught
 from app.learning.skills import READY_SUBJECTS, find_skill, get_graph
 from app.learning.subjects import require_subject, school_level
 from app.learning.tutor_context import learner_picture_lines, linked_item_lines
 from app.llm.base import LLMError
 from app.llm.routing import choose_model, get_provider
+from app.orchestrator.arith import answer_verdict
 from app.orchestrator.coach import opening_note, stuck_note, stuck_streak
 from app.orchestrator.faq import fact_reply, find_fact
 from app.orchestrator.quick import quick_reply
@@ -196,33 +198,46 @@ async def report_wrong(
 # ---------------------------------------------------------------- staying on the subject
 
 OFF_TOPIC = "[off_topic]"  # the tutor starts an off-topic reply with this (system prompt, rule 8)
+CORRECT = "[correct]"  # the tutor starts its reply with this when the learner answered its question right
 
 
 def strip_off_topic(text: str) -> str:
     return text.replace(OFF_TOPIC, "", 1).lstrip()
 
 
+def strip_correct(text: str) -> str:
+    start = text.lstrip()
+    return start[len(CORRECT) :].lstrip() if start.startswith(CORRECT) else text
+
+
 class OffTopicCut:
-    """Hides the off-topic marker from the stream: holds back the first characters until it is
-    clear whether the reply starts with it."""
+    """Hides the markers a reply can start with ([correct], [off_topic]) from the stream: holds back
+    the first characters until it is clear whether the reply starts with one."""
+
+    MARKS = (CORRECT, OFF_TOPIC)
 
     def __init__(self) -> None:
         self.head = ""
         self.decided = False
         self.off_topic = False
+        self.correct = False
 
     def feed(self, text: str) -> str:
         if self.decided:
             return text
         self.head += text
         start = self.head.lstrip()
-        if len(start) < len(OFF_TOPIC) and OFF_TOPIC.startswith(start):
-            return ""  # could still be the marker
+        if start.startswith(CORRECT) and not self.correct:
+            self.correct = True
+            self.head = start = start[len(CORRECT) :].lstrip()
+        pending = [m for m in self.MARKS if not (m == CORRECT and self.correct)]
+        if any(len(start) < len(m) and m.startswith(start) for m in pending):
+            return ""  # could still be a marker
         self.decided = True
         if start.startswith(OFF_TOPIC):
             self.off_topic = True
             return strip_off_topic(start)
-        return self.head
+        return start if self.correct else self.head
 
     def flush(self) -> str:
         if self.decided:
@@ -259,11 +274,19 @@ def off_topic_text(subject: str) -> str:
 
 
 async def _canned_reply(
-    conv_id: str, user_msg_id: str | None, text: str, profile_id: str, family_status: str, tier, kind: str
+    conv_id: str,
+    user_msg_id: str | None,
+    text: str,
+    profile_id: str,
+    family_status: str,
+    tier,
+    kind: str,
+    reward_ref: str | None = None,
 ):
     """A reply the server writes itself: no AI call, no waiting, no AI turn used.
     kind: off_topic (after two off-topic replies), quick (a sum or thanks), faq (a fixed fact),
-    opening (the first message of a session)."""
+    opening (the first message of a session). reward_ref: the learner answered the tutor's sum right,
+    which earns a star."""
     started = time.monotonic()
     yield _sse({"type": "start", "user_message_id": user_msg_id, "tier": tier})
     yield _sse({"type": "delta", "text": text})
@@ -283,8 +306,13 @@ async def _canned_reply(
             cost_usd=0.0,
         )
         db2.add(reply)
+        reward = None
+        if reward_ref:
+            reward = await award_star(db2, await db2.get(Profile, profile_id), "chat", reward_ref)
         await db2.commit()
         budget = await get_budget(db2, profile_id, family_status)
+    if reward:
+        yield _sse({"type": "reward", **reward})
     yield _sse({"type": "done", "message_id": reply.id, "budget": budget.as_dict()})
 
 
@@ -374,8 +402,12 @@ async def _tutor_events(
     family_status: str,
     user_message_id: str | None,
     count_turn: bool = True,
+    reward_ref: str | None = None,
+    verdict: bool | None = None,
 ):
-    """Streams one tutor reply as SSE and saves it with its cost."""
+    """Streams one tutor reply as SSE and saves it with its cost. reward_ref (the tutor message the
+    learner answered) lets a right answer earn a star: right when the server's own check says so
+    (verdict, arith.py) or, with nothing to check exactly, when the tutor marks it [correct]."""
     s = get_settings()
     result = TurnResult()
     started = time.monotonic()
@@ -410,6 +442,7 @@ async def _tutor_events(
         yield _sse({"type": "error", "code": "ai_unavailable"})
         return
     cost = result.usage.cost_usd(model.price)
+    result.text = strip_correct(result.text)
     if cut.off_topic:
         result.text = strip_off_topic(result.text)
         result.tool_calls.append({"name": "off_topic", "arguments": "{}", "output": ""})
@@ -431,10 +464,15 @@ async def _tutor_events(
         )
         db2.add(reply)
         await record_turn(db2, profile_id, tier, cost, count=count_turn)
+        reward = None
+        if reward_ref and not cut.off_topic and verdict is not False and (verdict or cut.correct):
+            reward = await award_star(db2, await db2.get(Profile, profile_id), "chat", reward_ref)
         await db2.commit()
         new_budget = await get_budget(db2, profile_id, family_status)
     if any(t["name"] == "safety_flag" for t in result.tool_calls):
         log.warning("safety flag raised for profile %s (parent alert to be sent)", profile_id)
+    if reward:
+        yield _sse({"type": "reward", **reward})
     yield _sse({"type": "done", "message_id": reply.id, "budget": new_budget.as_dict()})
 
 
@@ -475,8 +513,11 @@ async def send_message(
     # Known or obvious answers need no AI (quick.py, faq.py): a plain sum, the right answer to the
     # tutor's sum, thanks, or a fact teachers checked.
     fixed, kind = (off_topic_text(conv.subject), "off_topic") if canned else (None, "")
+    last_tutor = replies[-1].content if replies else None
+    # The learner answering the tutor's last question: a right answer earns a star (rewards.py).
+    reward_ref = f"msg:{replies[-1].id}" if replies and not canned else None
+    verdict = answer_verdict(body.text, last_tutor)
     if fixed is None:
-        last_tutor = replies[-1].content if replies else None
         fixed = quick_reply(conv.subject, body.text, last_tutor, linked_question=conv.item_id is not None)
         kind = "quick"
     if fixed is None and not conv.item_id:
@@ -484,7 +525,16 @@ async def send_message(
         fixed, kind = (fact_reply(fact), "faq") if fact else (None, "")
     if fixed is not None:
         return StreamingResponse(
-            _canned_reply(conv.id, user_msg.id, fixed, profile.id, family_status, tier, kind),
+            _canned_reply(
+                conv.id,
+                user_msg.id,
+                fixed,
+                profile.id,
+                family_status,
+                tier,
+                kind,
+                reward_ref=reward_ref if kind == "quick" and verdict else None,
+            ),
             media_type="text/event-stream",
             headers=SSE_HEADERS,
         )
@@ -504,6 +554,8 @@ async def send_message(
             subject=conv.subject,
             family_status=family_status,
             user_message_id=user_msg.id,
+            reward_ref=reward_ref,
+            verdict=verdict,
         ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,

@@ -26,6 +26,7 @@ from app.config import get_settings
 from app.db.models import AuthSession, Family, LoginToken, Profile, User
 from app.db.session import get_db
 from app.learning.books import DEFAULT_SERIES
+from app.learning.rewards import fun_on
 from app.learning.subjects import school_level, subjects_for
 
 router = APIRouter(prefix="/v1", tags=["account"])
@@ -98,6 +99,9 @@ def profile_out(p: Profile) -> dict:
         "subjects": subjects_for(p.grade, p.birth_year),
         "school_level": school_level(p.grade, p.birth_year),
         "book_series": p.book_series or DEFAULT_SERIES,
+        # Stars, confetti and stickers (app/learning/rewards.py): on for lớp 1–5 unless a parent changed it.
+        "fun_effects": fun_on(p),
+        "stars": p.stars or 0,
     }
 
 
@@ -277,6 +281,7 @@ class ProfilePatch(BaseModel):
     grade: int | None = Field(default=None, ge=1, le=12)
     avatar: str | None = Field(default=None, max_length=32)
     book_series: Literal["kntt", "ctst", "cd"] | None = None
+    fun_effects: bool | None = None
 
 
 async def _family_profile(db: AsyncSession, session: AuthSession, profile_id: str) -> Profile:
@@ -296,8 +301,9 @@ async def update_profile(
     session: AuthSession = Depends(current_session),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Change a learner's name, birth year, grade, avatar or textbook series. Only the fields sent change;
-    `grade: null` sent on purpose clears it (the grade is then estimated from the birth year)."""
+    """Change a learner's name, birth year, grade, avatar, textbook series or fun effects. Only the
+    fields sent change; `grade: null` sent on purpose clears it (the grade is then estimated from the
+    birth year)."""
     profile = await _family_profile(db, session, profile_id)
     for field, value in body.model_dump(exclude_unset=True).items():
         if value is None and field != "grade":

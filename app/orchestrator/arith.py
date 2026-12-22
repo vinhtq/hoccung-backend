@@ -123,6 +123,20 @@ def expressions(text: str) -> list[tuple[str, Fraction]]:
     return out
 
 
+def _given(text: str) -> Fraction:
+    return _num(text.lstrip("-")) * (-1 if text.startswith("-") else 1)
+
+
+def answer_verdict(user_text: str | None, last_tutor: str | None) -> bool | None:
+    """True / False when the learner's message is a bare number answering the last sum the tutor wrote,
+    None when there is nothing to check exactly."""
+    answer = _ANSWER.match(user_text or "")
+    asked = expressions(last_tutor or "")
+    if not answer or not asked:
+        return None
+    return _given(answer.group(1)) == asked[-1][1]
+
+
 def checked_note(user_text: str | None, last_tutor: str | None) -> str | None:
     """A developer note with exact results, or None when there is nothing to compute."""
     mine = expressions(user_text or "")
@@ -137,9 +151,8 @@ def checked_note(user_text: str | None, last_tutor: str | None) -> str | None:
         lines.append(line)
     answer = _ANSWER.match(user_text or "")
     if answer and asked:
-        given = _num(answer.group(1).lstrip("-")) * (-1 if answer.group(1).startswith("-") else 1)
         e, v = asked[-1]
-        verdict = "khớp (đúng)" if given == v else f"KHÔNG khớp (đúng là {_show(v)})"
+        verdict = "khớp (đúng)" if _given(answer.group(1)) == v else f"KHÔNG khớp (đúng là {_show(v)})"
         lines.append(f"- the learner answered {answer.group(1)} for {e}: {verdict}")
     if not lines:
         return None

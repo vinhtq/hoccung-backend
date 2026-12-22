@@ -35,6 +35,7 @@ from app.db.models import (
 from app.db.session import get_db
 from app.learning import books as bk
 from app.learning import mastery as mm
+from app.learning import rewards as rw
 from app.learning.generators import VERSION
 from app.learning.select import Pick, homework_picks, learner_grade, next_pick, pools, root_cause
 from app.learning.skills import READY_SUBJECTS, Skill, find_skill, get_graph
@@ -358,6 +359,10 @@ async def answer_item(
             n_choices=len(item.data.get("choices") or []),
             day=budget_day(),
         )
+    reward = None
+    if result["correct"] and len(previous) < rw.MAX_TRIES_FOR_STAR:
+        source = "homework" if homework_id else "practice"
+        reward = await rw.award_star(db, profile, source, f"item:{item.id}")
     await db.commit()
 
     state = item_states([*previous, attempt], homework=homework_id is not None)[item.id]
@@ -370,6 +375,7 @@ async def answer_item(
         "tries": state["tries"],
         "done": state["done"],
         "mastery": mastery_out(item.skill, m),
+        "reward": reward,
     }
     if state["reveal"]:
         out["solution"] = solution(item)
@@ -1070,3 +1076,14 @@ async def child_report(
         "next_steps": _progress(rows, profile, subject)["next_steps"],
         "homework": {k: hw_status[k] for k in ("open", "overdue", "done")},
     }
+
+
+@router.get("/rewards")
+async def my_rewards(profile: Profile = Depends(current_profile)) -> dict:
+    """The learner's stars and sticker album (every sticker, with how many they have)."""
+    return rw.album_out(profile)
+
+
+@router.get("/parent/profiles/{profile_id}/rewards")
+async def child_rewards(profile: Profile = Depends(parent_profile)) -> dict:
+    return rw.album_out(profile)

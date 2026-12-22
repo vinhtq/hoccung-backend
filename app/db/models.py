@@ -86,6 +86,11 @@ class Profile(Base):
     book_series: Mapped[str] = mapped_column(String(8), default="kntt", server_default="kntt")
     # subject → weeks the class is ahead (+) or behind (−) the calendar, set by "đang học chương…".
     study_offset: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    # Rewards (app/learning/rewards.py): stars earned, sticker id → how many, and whether the fun
+    # effects show (None = by school level: on for lớp 1–5, off from lớp 6; a parent can change it).
+    stars: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    stickers: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    fun_effects: Mapped[bool | None] = mapped_column(Boolean)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     # Deleted by a parent: hidden everywhere, its learning data kept (soft delete).
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -325,3 +330,18 @@ class ClientError(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=1)
     happened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+
+
+class StarEvent(Base):
+    """One star earned for a correct answer. ref says what it was for (item:<id> for a practice or
+    homework question, msg:<id> for the tutor's question in chat) so one question gives one star."""
+
+    __tablename__ = "star_events"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    source: Mapped[str] = mapped_column(String(16))  # practice | homework | chat
+    ref: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    __table_args__ = (UniqueConstraint("profile_id", "ref", name="uq_star_events_profile_ref"),)
