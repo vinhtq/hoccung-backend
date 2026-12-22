@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     model_cheap: str = "gpt-6-luna"
     model_cheap_price: tuple[float, float, float] = (0.10, 0.01, 0.50)
     model_cheap_effort: str | None = "low"
+    # Primary learners (age 10 and under): short, simple turns; thinking adds waiting, not quality
+    # (measured 22/12/2026). gpt-6-luna takes none | low | medium | high | xhigh.
+    model_kids_effort: str | None = "none"
     max_output_tokens: int = 4000
     max_tool_rounds: int = 4
     usd_to_vnd: int = 26_000

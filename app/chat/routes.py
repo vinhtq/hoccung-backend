@@ -259,10 +259,11 @@ def off_topic_text(subject: str) -> str:
 
 
 async def _canned_reply(
-    conv_id: str, user_msg_id: str, text: str, profile_id: str, family_status: str, tier, kind: str
+    conv_id: str, user_msg_id: str | None, text: str, profile_id: str, family_status: str, tier, kind: str
 ):
     """A reply the server writes itself: no AI call, no waiting, no AI turn used.
-    kind: off_topic (after two off-topic replies), quick (a sum or thanks), faq (a fixed fact)."""
+    kind: off_topic (after two off-topic replies), quick (a sum or thanks), faq (a fixed fact),
+    opening (the first message of a session)."""
     started = time.monotonic()
     yield _sse({"type": "start", "user_message_id": user_msg_id, "tier": tier})
     yield _sse({"type": "delta", "text": text})
@@ -530,6 +531,17 @@ async def start_conversation(
         return Response(status_code=204)
     conv.updated_at = datetime.now(UTC)
     await db.commit()
+    if conv.item_id is None:
+        # Written by the server from what practice and the textbook show: no waiting for the AI.
+        from app.learning.routes import opening_text  # avoids an import cycle
+
+        opener = await opening_text(db, profile, conv.subject)
+        if opener:
+            return StreamingResponse(
+                _canned_reply(conv.id, None, opener, profile.id, family_status, tier, "opening"),
+                media_type="text/event-stream",
+                headers=SSE_HEADERS,
+            )
     age = datetime.now(UTC).year - profile.birth_year
     model = choose_model(subject=conv.subject, text="", tier=tier, age=age)
     block = await _context_block(db, profile, conv)

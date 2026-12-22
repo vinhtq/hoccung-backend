@@ -5,6 +5,7 @@ harder STEM and writing turns while the learner still has full turns today. Save
 uses the cheap model.
 """
 
+from dataclasses import replace
 from functools import lru_cache
 
 from app.config import Settings, get_settings
@@ -42,7 +43,7 @@ def choose_model(*, subject: str, text: str, tier: str, age: int, stuck: bool = 
     if stuck:
         return m["strong"]
     if age <= 10:
-        return m["cheap"]
+        return replace(m["cheap"], effort=get_settings().model_kids_effort)
     lowered = text.lower()
     if subject in _HARD_SUBJECTS and (len(text) > 220 or any(w in lowered for w in _HARD_WORDS)):
         return m["strong"]

@@ -25,6 +25,8 @@ MAX_ITEMS = 4
 
 
 def _normalise(text: str) -> str:
+    # Maths written as LaTeX by the tutor or a question generator: $33 \times 2$, 12 \div 4.
+    text = text.replace("\\times", "×").replace("\\cdot", "×").replace("\\div", ":").replace("$", " ")
     text = text.lower()
     for pattern, op in _WORDS:
         text = re.sub(pattern, f" {op} ", text)

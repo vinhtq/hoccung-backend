@@ -231,6 +231,10 @@ def _asked_sum(tutor: str) -> tuple[int, str, int] | None:
     tail = re.sub(r"\s*([-+*/])\s*", r" \1 ", norm)[last.end() :]
     if re.match(r"\s*=\s*\d", tail):
         return None  # "9 + 1 = 10": an example, not a question
-    if "?" not in tail[:40] and not re.search(r"bằng (mấy|bao nhiêu)|là (mấy|bao nhiêu)", tail[:40]):
+    spaced = re.sub(r"\s*([-+*/])\s*", r" \1 ", norm)
+    before = spaced[max(0, last.start() - 25) : last.start()]
+    asks = "?" in tail[:40] or re.search(r"bằng (mấy|bao nhiêu)|là (mấy|bao nhiêu)", tail[:40])
+    # "Tính: 33 × 2" (the colon reads as a division sign after _normalise)
+    if not asks and not re.search(r"\b(tính|đặt tính rồi tính)\s*[:/]?\s*$", before):
         return None
     return _parse(last.group(0))

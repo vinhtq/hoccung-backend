@@ -53,3 +53,10 @@ async def test_a_quick_reply_uses_no_ai_turn(client):
     text = "".join(e["text"] for e in events if e["type"] == "delta")
     assert "hướng Đông" in text and events[-1]["type"] == "done"
     assert events[-1]["budget"]["full_used"] == before
+
+
+def test_latex_sums_from_the_opener_are_understood():
+    opener = "Chào! Hôm nay mình học tiếp phần **Nhân** nhé.\n\nCâu đầu tiên: Tính: $33 \\times 2$"
+    assert "**33 × 2 = 66**" in q("66", opener)
+    assert q("60", opener) is None  # wrong: the AI explains
+    assert q("10", "Ví dụ 9 + 1 = 10 đó.") is None

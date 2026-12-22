@@ -43,7 +43,12 @@ def _clean(text: str, names: list[str], limit: int = 600) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-FIXED_KINDS = (("quick", "phép tính / cảm ơn"), ("faq", "câu kiến thức"), ("off_topic", "ngoài lề"))
+FIXED_KINDS = (
+    ("quick", "phép tính / cảm ơn"),
+    ("faq", "câu kiến thức"),
+    ("off_topic", "ngoài lề"),
+    ("opening", "lời chào mở phiên"),
+)
 
 
 def _fixed(rows: list, kind: str) -> int:

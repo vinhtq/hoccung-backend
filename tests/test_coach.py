@@ -58,7 +58,9 @@ async def test_tutor_opens_the_session_without_using_a_turn(client):
     events = parse_sse(r.text)
     assert events[0]["type"] == "start" and events[0]["user_message_id"] is None
     assert events[-1]["type"] == "done"
-    assert "".join(e["text"] for e in events if e["type"] == "delta").startswith("Chào bạn")
+    text = "".join(e["text"] for e in events if e["type"] == "delta")
+    # Written by the server (no AI): a greeting, what to work on, then the suggestions.
+    assert text.startswith("Chào ") and "**" in text and "```suggest" in text
     detail = (await client.get(f"/v1/conversations/{conv}")).json()
     assert [m["role"] for m in detail["messages"]] == ["assistant"]
     assert (await client.get("/v1/budget")).json()["full_used"] == before

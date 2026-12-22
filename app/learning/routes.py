@@ -669,6 +669,63 @@ async def today(profile: Profile = Depends(current_profile), db: AsyncSession = 
     }
 
 
+# ---------------------------------------------------------------- the session's first message
+
+GREETINGS = ["Chào {name}! 👋", "Chào {name}, mình cùng học nhé! 😊", "Chào {name}! Sẵn sàng chưa nào? ✨"]
+OPEN_WHY = {
+    "lesson": "Tuần này trên lớp đang học **{lesson}**. Mình luyện phần **{name}** nhé.",
+    "weak": "Lần trước phần **{name}** bạn còn hơi vướng. Mình luyện lại một chút nhé.",
+    "review": "Đến lúc ôn lại phần **{name}** cho nhớ lâu rồi.",
+    "current": "Hôm nay mình học tiếp phần **{name}** nhé.",
+}
+
+
+async def opening_text(db: AsyncSession, profile: Profile, subject: str) -> str | None:
+    """The first message of a new session, written by the server (no AI, so it shows at once):
+    a greeting, the one thing to work on (this week's lesson, a weak skill, a review due, the
+    next topic) and, when a short text question exists for it, that first question.
+    None when there is nothing to propose (the AI then opens the session)."""
+    if subject not in READY_SUBJECTS:
+        return None
+    rows = await mastery_rows(db, profile.id)
+    grade = learner_grade(profile.grade, profile.birth_year)
+    picks = [
+        p
+        for p in today_suggestions(rows, grade, [subject], [], books={subject: book_for(profile, subject)})
+        if p.get("skill")
+    ]
+    if not picks:
+        return None
+    pick = picks[0]
+    skill = find_skill(pick["skill"])
+    if skill is None:
+        return None
+    rng = secrets.SystemRandom()
+    book = book_for(profile, subject)
+    lesson = book.lesson.name if book is not None and book.lesson is not None else ""
+    kind = "lesson" if pick["label"].startswith("Bài trên lớp") else pick["kind"]
+    text = rng.choice(GREETINGS).format(name=profile.display_name) + " "
+    text += OPEN_WHY[kind].format(name=skill.name, lesson=lesson)
+    question = None
+    try:
+        draft = (await run_generate([{"code": skill.code, "difficulty": 1, "seed": rng.randrange(2**31)}]))[0]
+        data = draft.get("data") or {}
+        plain = not any(data.get(k) for k in ("figure", "choices", "passage", "steps"))
+        if plain and len(draft["prompt"]) <= 220:
+            question = draft["prompt"].strip()
+    except Exception:  # no generator, a slow worker: the opener still works without a question
+        question = None
+    others = [p["label"] for p in picks[1:3]]
+    if question:
+        text += f"\n\nCâu đầu tiên: {question}"
+        suggest = ["Gợi ý cho mình", "Mình chưa hiểu đề", *(others[:1] or ["Mình muốn hỏi bài khác"])]
+    else:
+        text += " Bắt đầu luôn chứ?"
+        suggest = ["Bắt đầu thôi!", *others[:1], "Mình muốn hỏi bài khác"]
+    quoted = ", ".join(json.dumps(s, ensure_ascii=False) for s in suggest[:3])
+    return f"{text}\n\n```suggest\n[{quoted}]\n```"
+
+
 # ---------------------------------------------------------------- textbook chapters
 
 
