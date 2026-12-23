@@ -79,7 +79,48 @@ def _trapezoid(rng: random.Random, level: int) -> Figure:
     return {"points": pts, "polygons": [["A", "B", "C", "D"]], "segments": segs}
 
 
+def _on(p: list[float], q: list[float], t: float) -> list[float]:
+    """The point a fraction t of the way from p to q (exactly on the segment)."""
+    return [round(p[0] + (q[0] - p[0]) * t, 4), round(p[1] + (q[1] - p[1]) * t, 4)]
+
+
+def _triangle_inner_point(rng: random.Random, level: int) -> Figure:
+    """Triangle ABC (A on top) with a point O inside joined to B and C, and the line from A through O
+    down to D on BC: four parts, as in a textbook exercise. Easier: O joined to the three corners."""
+    a = [rng.choice([2.6, 3, 3.4]), rng.choice([4, 4.5])]
+    b, c = [0, 0], [rng.choice([6, 6.5, 7]), 0]
+    d = _on(b, c, rng.choice([0.5, 0.55, 0.6]))
+    o = _on(a, d, rng.choice([0.6, 0.65, 0.7]))
+    pts = {"A": a, "B": b, "C": c, "O": o}
+    if level == 1:
+        return {
+            "points": pts,
+            "polygons": [["A", "B", "C"]],
+            "segments": [["A", "O"], ["B", "O"], ["C", "O"]],
+        }
+    pts["D"] = d
+    return {"points": pts, "polygons": [["A", "B", "C"]], "segments": [["A", "D"], ["B", "O"], ["C", "O"]]}
+
+
+def _quad_fan(rng: random.Random, level: int) -> Figure:
+    """A slanted quadrilateral ABCD with a point E on the bottom side joined to the top corners D and C
+    (three triangles side by side); harder: also a line from E to a point G on side BC."""
+    a, b = [0, 0], [rng.choice([6.5, 7]), rng.choice([-0.3, -0.5])]
+    c, d = [rng.choice([4.5, 5]), rng.choice([3.3, 3.6])], [rng.choice([0.8, 1.2]), 3]
+    e = _on(a, b, rng.choice([0.55, 0.6, 0.65]))
+    pts = {"A": a, "B": b, "C": c, "D": d, "E": e}
+    fig = {"points": pts, "polygons": [["A", "B", "C", "D"]], "segments": [["E", "D"], ["E", "C"]]}
+    if level == 1 and rng.random() < 0.5:
+        fig["segments"] = [["E", "D"]]  # a triangle and a quadrilateral
+    elif level == 2:
+        pts["G"] = _on(c, b, rng.choice([0.45, 0.5, 0.55]))
+        fig["segments"].append(["E", "G"])
+    return fig
+
+
 FAMILIES: list[Callable[[random.Random, int], Figure]] = [
+    _triangle_inner_point,
+    _quad_fan,
     _triangle_cevians,
     _rectangle_cuts,
     _square_diagonals,
@@ -104,6 +145,16 @@ def signature(fig: dict) -> str:
     )
 
 
+def _convex(fig: Figure, names: str) -> bool:
+    """A quadrilateral (its corners in order round it) with no corner bent inwards."""
+    pts = [fig["points"][n] for n in names]
+    signs = set()
+    for i in range(4):
+        (ax, ay), (bx, by), (cx, cy) = pts[i], pts[(i + 1) % 4], pts[(i + 2) % 4]
+        signs.add((bx - ax) * (cy - by) - (by - ay) * (cx - bx) > 0)
+    return len(signs) == 1
+
+
 def make_figure(level: int = 1, used: set[str] | frozenset[str] = frozenset(), rng=None) -> dict | None:
     """{"figure": visual JSON (dict), "triangles": [...], "quadrilaterals": [...]} or None when every
     figure we can make was shown already."""
@@ -116,10 +167,16 @@ def make_figure(level: int = 1, used: set[str] | frozenset[str] = frozenset(), r
         counts = count_shapes(fig)
         if counts["unnamed"] or not (counts["triangles"] or counts["quadrilaterals"]):
             continue
+        if level == 1 and len(counts["triangles"]) + len(counts["quadrilaterals"]) > 8:
+            continue  # level 1 stays small enough to count on one's fingers
+        # A dart-shaped (concave) quadrilateral is not what a young learner calls a tứ giác: with
+        # one in the figure, only the triangles are asked.
+        quads = counts["quadrilaterals"]
+        darts = [q for q in quads if not _convex(fig, q)]
         return {
             "figure": {"type": "geometry", **fig},
             "triangles": counts["triangles"],
-            "quadrilaterals": counts["quadrilaterals"],
+            "quadrilaterals": None if darts else quads,
         }
     return None
 
@@ -129,15 +186,17 @@ def describe_new(level: int, used: set[str] | frozenset[str]) -> str:
     if made is None:
         return "no new figure left at this level: try the other level, or move on to another exercise."
     t, q = made["triangles"], made["quadrilaterals"]
-    return (
+    out = (
         "Put this JSON, unchanged, in the reply's ```visual block:\n"
         + json.dumps(made["figure"], ensure_ascii=False)
         + f"\ntriangles: {len(t)}"
         + (f" ({', '.join(t)})" if t else "")
-        + f"\nquadrilaterals: {len(q)}"
-        + (f" ({', '.join(q)})" if q else "")
-        + "\nKeep these counts to check the learner's answer (no need to call count_shapes)."
     )
+    if q is None:
+        out += "\nAsk only how many TRIANGLES this figure has (its quadrilaterals include dart shapes)."
+    else:
+        out += f"\nquadrilaterals: {len(q)}" + (f" ({', '.join(q)})" if q else "")
+    return out + "\nKeep these counts to check the learner's answer (no need to call count_shapes)."
 
 
 _VISUAL = re.compile(r"```visual\s*\n(.*?)```", re.S)

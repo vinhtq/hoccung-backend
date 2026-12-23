@@ -20,10 +20,8 @@ def test_figures_are_counted_and_have_no_unnamed_crossings():
             assert fig["type"] == "geometry"
             counts = count_shapes(fig)
             assert not counts["unnamed"]
-            assert (
-                counts["triangles"] == made["triangles"]
-                and counts["quadrilaterals"] == made["quadrilaterals"]
-            )
+            assert counts["triangles"] == made["triangles"]
+            assert made["quadrilaterals"] in (None, counts["quadrilaterals"])  # None: darts, triangles only
             assert len(fig["points"]) <= 10  # small enough for a primary learner
 
 
@@ -47,7 +45,28 @@ async def test_shape_figure_tool_uses_the_chat_figures():
     for _ in range(10):
         again = await call_tool("shape_figure", '{"level": 1}', ctx)
         assert signature(json.loads(again.splitlines()[1])) != signature(spec)
-    assert "triangles:" in first and "quadrilaterals:" in first
+    assert "triangles:" in first and ("quadrilaterals:" in first or "only how many TRIANGLES" in first)
+
+
+def test_textbook_figures_a_point_inside_a_triangle_and_a_fan():
+    from app.sci.shape_bank import _quad_fan, _triangle_inner_point
+
+    inner = {"type": "geometry", **_triangle_inner_point(random.Random(3), 2)}
+    assert len(count_shapes(inner)["triangles"]) == 8
+    fan = _quad_fan(random.Random(3), 2)
+    counts = count_shapes(fan)
+    assert len(counts["triangles"]) == 5 and len(counts["quadrilaterals"]) == 4
+    rng = random.Random(1)
+    seen_inner = False
+    for _ in range(200):
+        made = make_figure(2, rng=rng)
+        if (
+            "O" in made["figure"]["points"]
+            and "D" in made["figure"]["points"]
+            and made["quadrilaterals"] is None
+        ):
+            seen_inner = True
+    assert seen_inner  # a point inside a triangle: dart quadrilaterals (A-B-O-C), triangles only
 
 
 class ToolHungry(FakeProvider):
