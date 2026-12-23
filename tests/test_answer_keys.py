@@ -51,3 +51,17 @@ async def test_clock_questions_in_practice_take_a_time(client):
             assert [k["label"] for k in item["keys"]] == ["giờ", "phút", ":"]
             assert item["figure"]["type"] == "clock"
     assert "time" in seen
+
+
+def test_old_clock_questions_read_a_whole_time():
+    from app.learning.grading import clock_as_number
+
+    minutes = "Đồng hồ trong hình chỉ 8 giờ bao nhiêu phút?"
+    assert clock_as_number(minutes, "8 giờ 15") == "15"
+    assert clock_as_number(minutes, "8h15") == "15"
+    assert clock_as_number(minutes, "8:15") == "15"
+    assert clock_as_number(minutes, "15") == "15"
+    hours = "Đồng hồ trong hình chỉ mấy giờ?"
+    assert clock_as_number(hours, "7 giờ") == "7"
+    assert clock_as_number(hours, "7 giờ 30") == "7 giờ 30"  # not an o'clock answer: left as written
+    assert clock_as_number(hours, "abc") == "abc"

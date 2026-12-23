@@ -537,6 +537,21 @@ def read_time(response: str) -> tuple[int, int]:
     return hour, minute
 
 
+def clock_as_number(prompt: str, response: str) -> str:
+    """Clock questions made before the "time" answer kind (23/12/2026) expect one number: the
+    minutes ("…chỉ 8 giờ bao nhiêu phút?" → 15) or the hour ("…chỉ mấy giờ?" → 8). A learner who
+    writes the whole time ("8 giờ 15", "8:15", "8h15") is read as that number."""
+    if re.fullmatch(r"\s*\d+\s*", response):
+        return response
+    try:
+        hour, minute = read_time(response)
+    except Unreadable:
+        return response
+    if "phút" in prompt:
+        return str(minute)
+    return str(hour) if minute == 0 else response
+
+
 def _grade_time(answer: dict, data: dict, response: str) -> dict:
     hour, minute = read_time(response)
     # On a clock face 8 giờ and 20 giờ look the same.

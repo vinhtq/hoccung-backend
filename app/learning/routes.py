@@ -37,6 +37,7 @@ from app.learning import books as bk
 from app.learning import mastery as mm
 from app.learning import rewards as rw
 from app.learning.generators import VERSION
+from app.learning.grading import clock_as_number
 from app.learning.select import Pick, homework_picks, learner_grade, next_pick, pools, root_cause
 from app.learning.skills import READY_SUBJECTS, Skill, find_skill, get_graph
 from app.learning.subjects import require_subject, subjects_for
@@ -346,7 +347,11 @@ async def answer_item(
             "kind": item.kind,
             "answer": item.answer,
             "data": item.data,
-            "response": body.answer,
+            "response": (
+                clock_as_number(item.prompt, body.answer)
+                if item.skill == "m2.clock" and item.kind == "number"
+                else body.answer
+            ),
             "steps": body.steps,
         }
     )
