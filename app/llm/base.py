@@ -83,6 +83,7 @@ class Provider(Protocol):
         tool_outputs: list[ToolOutput] | None = None,
         cache_key: str | None = None,
         json_schema: dict | None = None,
+        tool_choice: str | None = None,
     ) -> AsyncIterator[StepEvent]:
         """Stream one model call. Either `input_items` (first step) or
         `previous_response_id` + `tool_outputs` (a tool round trip) is given.

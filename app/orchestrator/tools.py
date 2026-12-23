@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from app.sci import math as sci_math
 from app.sci.runner import run_math
+from app.sci.shape_bank import describe_new
 from app.sci.shapes import describe
 
 TOOLS: list[dict] = [
@@ -51,6 +52,23 @@ TOOLS: list[dict] = [
                 },
             },
             "required": ["figure"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "shape_figure",
+        "description": (
+            "A new shape-counting figure (triangles and quadrilaterals) for a primary learner, with the "
+            "exact counts. Use it whenever you give a shape-counting exercise instead of drawing one "
+            "yourself; it never repeats a figure already shown in this chat. "
+            "level 1 = easy, 2 = a bit harder."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {"level": {"type": "integer", "enum": [1, 2]}},
+            "required": ["level"],
             "additionalProperties": False,
         },
     },
@@ -116,6 +134,7 @@ TOOLS: list[dict] = [
 TOOL_LABELS = {
     "sympy_tool": "Đang kiểm tra bằng SymPy",
     "count_shapes": "Đang đếm hình",
+    "shape_figure": "Đang vẽ hình",
     "safety_flag": "Đang báo cho phụ huynh",
     "remember": "Đang ghi nhớ",
     "make_homework": "Đang tạo bài tập",
@@ -128,6 +147,8 @@ class ToolContext:
 
     remember: Callable[[str, str], Awaitable[str]]
     make_homework: Callable[[str, int], Awaitable[str]]
+    # Figures already shown in this chat (shape_bank.signature), so shape_figure gives new ones.
+    used_figures: frozenset[str] = frozenset()
 
 
 async def call_tool(name: str, arguments_json: str, ctx: ToolContext | None = None) -> str:
@@ -154,6 +175,9 @@ async def call_tool(name: str, arguments_json: str, ctx: ToolContext | None = No
             return describe(figure)
         except (ValueError, TypeError, KeyError):
             return "tool error: figure must be the geometry visual's JSON object"
+    if name == "shape_figure":
+        level = 2 if args.get("level") == 2 else 1
+        return describe_new(level, ctx.used_figures if ctx else frozenset())
     if name == "safety_flag":
         # Stored with the message (tool_calls) by the chat service; the alert is sent from there.
         return "ok: the parent will be told. Keep caring for the learner; pause the lesson."

@@ -351,7 +351,9 @@ async def scan_sheet(
     require_active(session)
     hw = await db.scalar(
         select(Assignment)
-        .where(Assignment.id == homework_id, Assignment.profile_id == profile.id)
+        .where(
+            Assignment.id == homework_id, Assignment.profile_id == profile.id, Assignment.deleted_at.is_(None)
+        )
         .options(selectinload(Assignment.items).selectinload(AssignmentItem.item))
     )
     if hw is None:

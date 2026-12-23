@@ -326,6 +326,21 @@ def _(rng, d):
     return calc(f"{max(a, b)} - {min(a, b)}")
 
 
+def ask_time(prompt: str, hour: int, minute: int) -> Draft:
+    """Reading a clock: the learner writes "8 giờ 15 phút" (or 8:15, 8h15; "8" for o'clock)."""
+    display = f"{hour} giờ" + (f" {minute} phút" if minute else "")
+    return Draft(
+        prompt,
+        "time",
+        {"hour": hour, "minute": minute, "display": display, "tex": display},
+        {
+            "answer_format": "Viết giờ và phút, ví dụ 8 giờ 15 phút."
+            if minute
+            else "Viết số giờ, ví dụ 8 giờ."
+        },
+    )
+
+
 def ask_number(prompt: str, key: int) -> Draft:
     """A word problem or fill-in whose answer is one whole number."""
     return Draft(prompt, "number", number(sp.Integer(key)))
@@ -427,10 +442,7 @@ def _(rng, d):
         # Read the clock in the picture: o'clock, then half and quarter past (lớp 2).
         h = rng.randint(1, 12)
         minute = 0 if d == 1 else rng.choice([0, 15, 30])
-        if minute == 0:
-            draft = ask_number("Đồng hồ trong hình chỉ mấy giờ?", h)
-        else:
-            draft = ask_number(f"Đồng hồ trong hình chỉ {h} giờ bao nhiêu phút?", minute)
+        draft = ask_time("Đồng hồ trong hình chỉ mấy giờ?", h, minute)
         draft.data["figure"] = clock_figure(h, minute)
         return draft
     if r < 0.75:
@@ -1717,4 +1729,4 @@ def _(rng, d):
 
 
 # Other subjects register into the same GENERATORS table (imported last: they use gen() and Draft).
-from app.learning import gen_chemistry, gen_literature, gen_physics, gen_primary  # noqa: E402, F401
+from app.learning import gen_chemistry, gen_english, gen_literature, gen_physics, gen_primary  # noqa: E402, F401

@@ -31,6 +31,7 @@ from app.orchestrator.faq import fact_reply, find_fact
 from app.orchestrator.quick import quick_reply
 from app.orchestrator.tools import ToolContext
 from app.orchestrator.tutor import TurnResult, run_turn
+from app.sci.shape_bank import figures_in
 
 log = logging.getLogger("hoccung.chat")
 router = APIRouter(prefix="/v1", tags=["chat"])
@@ -322,7 +323,7 @@ MAX_NOTES = 15
 MAX_TUTOR_HOMEWORK_PER_DAY = 3
 
 
-def tool_context(profile_id: str, subject: str) -> ToolContext:
+def tool_context(profile_id: str, subject: str, used_figures: frozenset[str] = frozenset()) -> ToolContext:
     async def remember(kind: str, note: str) -> str:
         async with sessionmaker()() as db:
             p = await db.get(Profile, profile_id)
@@ -366,7 +367,7 @@ def tool_context(profile_id: str, subject: str) -> ToolContext:
                 return f"tool error: {e.detail} (use a skill code of this subject from the LEARNER PROFILE)"
             return f"ok: homework «{hw.title}» with {count} questions is in the learner's Bài tập list."
 
-    return ToolContext(remember=remember, make_homework=make_homework)
+    return ToolContext(remember=remember, make_homework=make_homework, used_figures=used_figures)
 
 
 def _sse(event: dict) -> str:
@@ -425,7 +426,9 @@ async def _tutor_events(
             max_tool_rounds=s.max_tool_rounds,
             result=result,
             note=note,
-            tool_context=tool_context(profile_id, subject),
+            tool_context=tool_context(
+                profile_id, subject, figures_in([h["content"] for h in history if h["role"] == "assistant"])
+            ),
         ):
             if event["type"] == "delta":
                 event = {"type": "delta", "text": cut.feed(event["text"])}

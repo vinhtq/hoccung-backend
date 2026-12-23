@@ -21,7 +21,13 @@ from app.learning.grading import ANSWER_FORMAT
 from app.learning.select import FOCUS_MIX, HOMEWORK_MIX
 from app.learning.skills import READY_SUBJECTS, get_graph
 
-SUBJECT_NAMES = {"math": "Toán", "physics": "Vật lí", "chemistry": "Hoá học", "literature": "Ngữ văn"}
+SUBJECT_NAMES = {
+    "math": "Toán",
+    "physics": "Vật lí",
+    "chemistry": "Hoá học",
+    "literature": "Ngữ văn",
+    "english": "Tiếng Anh",
+}
 DIFFICULTY = {1: "1 · làm quen", 2: "2 · cơ bản", 3: "3 · nâng cao"}
 SEEDS = (1, 2)  # two samples per skill and difficulty
 
@@ -75,7 +81,25 @@ LITERATURE_RULES = """\
   mức độ nắm vững kỹ năng. Xin thầy cô xem đề, khoảng số chữ và câu hỏi của từng bảng kiểm.
 """
 
-SUBJECT_RULES = {"physics": PHYSICS_RULES, "chemistry": CHEMISTRY_RULES, "literature": LITERATURE_RULES}
+ENGLISH_RULES = """\
+- **Nguồn câu hỏi (Tiếng Anh):** khi học sinh làm bài, không có câu nào do AI viết ra. Câu hỏi được ghép từ
+  `hoccung-content/english/vocab.yaml` (từ vựng theo chủ đề, kèm nghĩa tiếng Việt) và
+  `hoccung-content/english/grammar.yaml` (câu điền chỗ trống, kèm nghĩa). Đây là **bản nháp đầu, soạn với
+  sự hỗ trợ của AI**, chưa được giáo viên duyệt: xin thầy cô xem cả hai file, không chỉ câu mẫu dưới đây.
+- **Dạng câu:** từ vựng: độ khó 1 hỏi nghĩa của từ tiếng Anh (3 phương án), độ khó 2 hỏi từ tiếng Anh của một
+  nghĩa tiếng Việt (4 phương án), độ khó 3 tự gõ từ tiếng Anh. Ngữ pháp: điền chỗ trống, độ khó 1 có 2 phương
+  án, độ khó 2 có đủ phương án, độ khó 3 tự gõ (câu đáp dài như chào hỏi, từ để hỏi thì vẫn chọn).
+- **Chấm câu tự gõ:** không phân biệt chữ hoa, chữ thường, dấu câu; chấp nhận các cách viết trong danh sách
+  (grey/gray, rubber/eraser).
+- **Phát âm, nói, viết đoạn:** luyện trong phần trò chuyện với AI, không tính vào mức nắm vững.
+"""
+
+SUBJECT_RULES = {
+    "physics": PHYSICS_RULES,
+    "chemistry": CHEMISTRY_RULES,
+    "literature": LITERATURE_RULES,
+    "english": ENGLISH_RULES,
+}
 
 ORIGIN = {
     "bien_soan": "Học cùng biên soạn",

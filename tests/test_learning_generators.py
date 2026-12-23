@@ -148,7 +148,8 @@ def test_semester_two_topics_come_once_semester_one_is_strong():
 def test_chat_lists_topics_not_taught_yet():
     assert "Bảng nhân 2, 5; bảng chia 2, 5" in later_topics("math", 2, 1)
     assert later_topics("math", 2, 2) == []
-    assert later_topics("english", 2, 1) == []
+    assert later_topics("english", 2, 1) == ["Đồ ăn, đồ uống", "Đồ chơi"]  # semester 2 of lớp 2
+    assert later_topics("english", 2, 2) == []
 
 
 def test_strong_is_80_percent_of_the_latest_answers():

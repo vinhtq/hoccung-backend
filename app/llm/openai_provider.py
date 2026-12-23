@@ -37,6 +37,7 @@ class OpenAIProvider:
         tool_outputs: list[ToolOutput] | None = None,
         cache_key: str | None = None,
         json_schema: dict | None = None,
+        tool_choice: str | None = None,
     ) -> AsyncIterator[StepEvent]:
         kwargs: dict = {
             "model": model.id,
@@ -57,6 +58,9 @@ class OpenAIProvider:
                     "strict": True,
                 }
             }
+        if tool_choice:
+            # "none" keeps the tool list (and the cached prefix) but makes the model answer in text.
+            kwargs["tool_choice"] = tool_choice
         if model.effort:
             kwargs["reasoning"] = {"effort": model.effort}
         if previous_response_id:

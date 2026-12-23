@@ -36,6 +36,7 @@ class FakeProvider:
         tool_outputs: list[ToolOutput] | None = None,
         cache_key: str | None = None,
         json_schema: dict | None = None,
+        tool_choice: str | None = None,
     ) -> AsyncIterator[StepEvent]:
         usage = Usage(input=len(instructions) // 4 + 50, cached=len(instructions) // 4, output=40)
         if json_schema:

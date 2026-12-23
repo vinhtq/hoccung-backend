@@ -80,6 +80,8 @@ async def run_turn(
             previous_response_id=previous_id,
             tool_outputs=outputs,
             cache_key=CACHE_KEY,
+            # The last round may not call tools again: the learner gets an answer, not "Mình chưa chắc".
+            tool_choice="none" if round_no == max_tool_rounds else None,
         )
         async for event in stream:
             if isinstance(event, TextDelta):

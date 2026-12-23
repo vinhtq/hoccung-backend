@@ -42,6 +42,7 @@ ANSWER_FORMAT = {
     "choice": "Chọn một đáp án.",
     "quantity": "Viết số kèm đơn vị, ví dụ 12,5 m/s hoặc 2,5.10^3 N.",
     "text": "Viết một từ hoặc cụm từ, có dấu đầy đủ.",
+    "time": "Viết giờ và phút, ví dụ 8 giờ 15 phút (hoặc 8:15).",
 }
 
 FORM_HINT = {
@@ -517,7 +518,37 @@ def _grade_text(answer: dict, data: dict, response: str) -> dict:
     return _result(False, WRONG, "wrong")
 
 
+_TIME = re.compile(
+    r"^(\d{1,2})\s*(?:giờ|gio|g|h|:|\.)?\s*(?:(\d{1,2})|(rưỡi|ruoi))?\s*(?:phút|phut|p|')?\s*(?:đúng|dung)?$"
+)
+
+
+def read_time(response: str) -> tuple[int, int]:
+    """(hour 0-23, minute) from "8 giờ 15 phút", "8 giờ 15", "8:15", "8h15", "8 giờ rưỡi" or "8"."""
+    t = unicodedata.normalize("NFC", response).lower().strip().rstrip(".")
+    t = re.sub(r"\s+", " ", t.replace("sáng", "").replace("chiều", "").replace("tối", "")).strip()
+    m = _TIME.match(t)
+    if not m:
+        raise Unreadable("not a time")
+    hour = int(m.group(1))
+    minute = 30 if m.group(3) else int(m.group(2) or 0)
+    if hour > 24 or minute > 59:
+        raise Unreadable("not a time")
+    return hour, minute
+
+
+def _grade_time(answer: dict, data: dict, response: str) -> dict:
+    hour, minute = read_time(response)
+    # On a clock face 8 giờ and 20 giờ look the same.
+    if hour % 12 == int(answer["hour"]) % 12 and minute == int(answer["minute"]):
+        return _result(True, OK, "ok")
+    if hour % 12 == int(answer["hour"]) % 12:
+        return _result(False, "Đúng số giờ rồi, xem lại kim dài chỉ bao nhiêu phút nhé.", "wrong", 0.5)
+    return _result(False, WRONG, "wrong")
+
+
 _GRADERS = {
+    "time": _grade_time,
     "text": _grade_text,
     "quantity": _grade_quantity,
     "number": _grade_number,

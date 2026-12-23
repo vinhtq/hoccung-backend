@@ -208,6 +208,8 @@ class Assignment(Base):
     created_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    # Deleted by the learner or a parent: hidden from every list, its attempts kept (soft delete).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     items: Mapped[list["AssignmentItem"]] = relationship(
         order_by="AssignmentItem.position", cascade="all, delete-orphan"

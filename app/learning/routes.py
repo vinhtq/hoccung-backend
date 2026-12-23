@@ -112,6 +112,30 @@ def solution(item: Item) -> dict:
     return out
 
 
+_SIGN = {"-": "−", "*": "×"}
+
+
+def input_keys(item: Item) -> list[dict]:
+    """Keys the answer needs beyond digits, from the answer itself, so the app's keypad can always type
+    it (the app shows the ones its pad lacks). {"label", "insert"?}"""
+    if item.kind == "time":
+        return [{"label": "giờ", "insert": " giờ "}, {"label": "phút", "insert": " phút"}, {"label": ":"}]
+    if item.kind in ("text", "choice"):
+        return []
+    keys: list[dict] = []
+    for unit in item.data.get("units") or []:
+        keys.append({"label": unit, "insert": f" {unit}"})
+    display = str((item.answer or {}).get("display", ""))
+    for ch in display:
+        label = _SIGN.get(ch, ch)
+        if ch.isdigit() or ch.isspace() or any(k["label"] == label for k in keys):
+            continue
+        if item.kind == "quantity" and ch.isalpha():
+            continue  # units are keys of their own
+        keys.append({"label": label})
+    return keys[:12]
+
+
 def item_out(item: Item, state: dict | None = None) -> dict:
     skill = find_skill(item.skill)
     out = {
@@ -128,6 +152,7 @@ def item_out(item: Item, state: dict | None = None) -> dict:
         "figure": item.data.get("figure"),  # drawn under the question (geometry or clock)
         "steps": bool(item.data.get("steps")),
         "difficulty": item.difficulty,
+        "keys": input_keys(item),
     }
     if state is not None:
         out["state"] = state
@@ -306,6 +331,7 @@ async def answer_item(
                 AssignmentItem.assignment_id == body.homework_id,
                 AssignmentItem.item_id == item.id,
                 Assignment.profile_id == profile.id,
+                Assignment.deleted_at.is_(None),
             )
         )
         if link is None:
@@ -528,15 +554,15 @@ def homework_summary(hw: Assignment, attempts: list[Attempt]) -> dict:
 
 
 async def _homework_with_attempts(
-    db: AsyncSession, profile_id: str
+    db: AsyncSession, profile_id: str, limit: int = 50
 ) -> list[tuple[Assignment, list[Attempt]]]:
     homeworks = (
         await db.scalars(
             select(Assignment)
-            .where(Assignment.profile_id == profile_id)
-            .options(selectinload(Assignment.items))
+            .where(Assignment.profile_id == profile_id, Assignment.deleted_at.is_(None))
+            .options(selectinload(Assignment.items).selectinload(AssignmentItem.item))
             .order_by(Assignment.created_at.desc())
-            .limit(50)
+            .limit(limit)
         )
     ).all()
     ids = [hw.id for hw in homeworks]
@@ -559,11 +585,112 @@ async def create_homework(
     return await homework_detail(hw.id, profile, db)
 
 
+ARCHIVE_AFTER = timedelta(days=30)  # a finished set moves to "Lưu trữ" this long after its last answer
+HomeworkView = Literal["all", "open", "overdue", "done", "archived"]
+
+
+def _fold(text: str) -> str:
+    """Lower case without Vietnamese marks, so "phan so" finds "Phân số"."""
+    import unicodedata
+
+    t = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    return "".join(ch for ch in t if not unicodedata.combining(ch))
+
+
+def browse_row(hw: Assignment, attempts: list[Attempt], now: datetime) -> dict:
+    """A set as the list shows it: its summary, when it was finished, whether it is archived, and the
+    text a search looks in (title and topic names)."""
+    row = homework_summary(hw, attempts)
+    finished = (
+        max((as_utc(a.created_at) for a in attempts), default=None) if row["status"] == "done" else None
+    )
+    row["finished_at"] = finished.isoformat() if finished else None
+    row["archived"] = bool(finished and now - finished > ARCHIVE_AFTER)
+    skills = {ai.item.skill for ai in hw.items}
+    row["topics"] = sorted((sk.name if (sk := find_skill(code)) else code) for code in skills)
+    return row
+
+
+def _in_view(row: dict, view: str) -> bool:
+    if view == "archived":
+        return row["archived"]
+    if row["archived"]:
+        return False
+    return view == "all" or row["status"] == view
+
+
+@router.get("/homework/browse")
+async def browse_homework(
+    profile: Profile = Depends(current_profile),
+    db: AsyncSession = Depends(get_db),
+    view: HomeworkView = "all",
+    q: str = Query("", max_length=80),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+) -> dict:
+    """The homework list with a view (tab), a search over titles and topics, counts per tab and pages.
+    Sets to do come by due date (the soonest first); finished ones by when they were finished; the
+    rest newest first. A finished set is archived 30 days after its last answer."""
+    now = datetime.now(UTC)
+    rows = [browse_row(hw, a, now) for hw, a in await _homework_with_attempts(db, profile.id, limit=2000)]
+    words = _fold(q).split()
+    if words:
+        rows = [r for r in rows if all(w in _fold(" ".join([r["title"], *r["topics"]])) for w in words)]
+    counts = {
+        v: sum(1 for r in rows if _in_view(r, v)) for v in ("all", "open", "overdue", "done", "archived")
+    }
+    shown = [r for r in rows if _in_view(r, view)]
+    if view in ("open", "overdue"):
+        shown.sort(key=lambda r: r["due_at"])
+    elif view in ("done", "archived"):
+        shown.sort(key=lambda r: r["finished_at"] or "", reverse=True)
+    page = shown[offset : offset + limit]
+    more = offset + limit < len(shown)
+    return {"items": page, "counts": counts, "next_offset": offset + limit if more else None}
+
+
 @router.get("/homework")
 async def list_homework(
     profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
 ) -> list[dict]:
     return [homework_summary(hw, attempts) for hw, attempts in await _homework_with_attempts(db, profile.id)]
+
+
+async def _delete_homework(db: AsyncSession, profile: Profile, homework_id: str, by_parent: bool) -> dict:
+    hw = await db.scalar(
+        select(Assignment).where(
+            Assignment.id == homework_id, Assignment.profile_id == profile.id, Assignment.deleted_at.is_(None)
+        )
+    )
+    if hw is None:
+        raise HTTPException(404, "homework_not_found")
+    if hw.created_by == "parent" and not by_parent:
+        raise HTTPException(403, "parent_homework")  # a parent gave it: only a parent removes it
+    hw.deleted_at = datetime.now(UTC)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.delete("/homework/{homework_id}")
+async def delete_homework(
+    homework_id: str, profile: Profile = Depends(current_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    """Soft delete of a homework set the learner (or the tutor in chat) made; its answers are kept."""
+    return await _delete_homework(db, profile, homework_id, by_parent=False)
+
+
+@router.get("/parent/profiles/{profile_id}/homework")
+async def list_child_homework(
+    profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db)
+) -> list[dict]:
+    return [homework_summary(hw, attempts) for hw, attempts in await _homework_with_attempts(db, profile.id)]
+
+
+@router.delete("/parent/profiles/{profile_id}/homework/{homework_id}")
+async def delete_child_homework(
+    homework_id: str, profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    return await _delete_homework(db, profile, homework_id, by_parent=True)
 
 
 @router.get("/homework/{homework_id}")
@@ -572,7 +699,9 @@ async def homework_detail(
 ) -> dict:
     hw = await db.scalar(
         select(Assignment)
-        .where(Assignment.id == homework_id, Assignment.profile_id == profile.id)
+        .where(
+            Assignment.id == homework_id, Assignment.profile_id == profile.id, Assignment.deleted_at.is_(None)
+        )
         .options(selectinload(Assignment.items).selectinload(AssignmentItem.item))
     )
     if hw is None:
@@ -609,7 +738,7 @@ def today_suggestions(
     grade: int,
     subjects: list[str],
     homework: list[dict],
-    limit: int = 4,
+    limit: int = 5,
     books: dict[str, bk.Position | None] | None = None,
 ) -> list[dict]:
     """What to do now, for the chat's start screen: unfinished homework first, then a weak skill,
@@ -713,22 +842,33 @@ async def opening_text(db: AsyncSession, profile: Profile, subject: str) -> str 
     text = rng.choice(GREETINGS).format(name=profile.display_name) + " "
     text += OPEN_WHY[kind].format(name=skill.name, lesson=lesson)
     question = None
+    options: list[str] = []
     try:
         draft = (await run_generate([{"code": skill.code, "difficulty": 1, "seed": rng.randrange(2**31)}]))[0]
         data = draft.get("data") or {}
-        plain = not any(data.get(k) for k in ("figure", "choices", "passage", "steps"))
+        # Word options (Tiếng Anh, Tiếng Việt) can be reply buttons; maths options are formulas.
+        words = subject in ("english", "literature")
+        plain = not any(data.get(k) for k in ("figure", "passage", "steps", *(() if words else ("choices",))))
         if plain and len(draft["prompt"]) <= 220:
             question = draft["prompt"].strip()
+            # A choice question: its options become the reply buttons (several answers to think
+            # about, never the right one alone).
+            options = [str(c) for c in data.get("choices") or []]
+            if options and (len(options) > 4 or any(len(c) > 40 for c in options)):
+                question, options = None, []  # too many or too long for buttons
     except Exception:  # no generator, a slow worker: the opener still works without a question
         question = None
     others = [p["label"] for p in picks[1:3]]
-    if question:
+    if question and options:
+        text += f"\n\nCâu đầu tiên: {question}"
+        suggest = [*options, "Gợi ý cho mình"][:4]
+    elif question:
         text += f"\n\nCâu đầu tiên: {question}"
         suggest = ["Gợi ý cho mình", "Mình chưa hiểu đề", *(others[:1] or ["Mình muốn hỏi bài khác"])]
     else:
         text += " Bắt đầu luôn chứ?"
         suggest = ["Bắt đầu thôi!", *others[:1], "Mình muốn hỏi bài khác"]
-    quoted = ", ".join(json.dumps(s, ensure_ascii=False) for s in suggest[:3])
+    quoted = ", ".join(json.dumps(s, ensure_ascii=False) for s in suggest[:4])
     return f"{text}\n\n```suggest\n[{quoted}]\n```"
 
 
