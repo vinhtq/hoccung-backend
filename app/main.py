@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.account.push import drain as push_drain
+from app.account.push import router as push_router
 from app.account.routes import router as account_router
 from app.admin.routes import router as admin_router
 from app.chat.routes import router as chat_router
@@ -35,6 +37,7 @@ async def lifespan(app: FastAPI):
         async with get_engine().begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
     yield
+    await push_drain()
     runner.shutdown()
 
 
@@ -57,6 +60,7 @@ app.include_router(league_router)
 app.include_router(habits_router)
 app.include_router(exam_router)
 app.include_router(weekly_mail_router)
+app.include_router(push_router)
 app.include_router(admin_router)
 
 

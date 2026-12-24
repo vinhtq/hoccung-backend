@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.account import push
 from app.account.security import as_utc, current_profile
 from app.config import get_settings
 from app.db.models import Attempt, Item, LeagueResult, Profile
@@ -279,6 +280,7 @@ async def settle(db: AsyncSession, level: int, week: str) -> None:
     ids = [p.id for p in people]
     scores = await week_scores(db, ids, week)
     before = await week_points(db, ids, week_before(week))
+    notices: list[tuple[Profile, str]] = []
     for _, group in bracket_groups(people, week):
         small = len(group) < MIN_REAL
         for rank, p, pts in standings(group, {i: v[0] for i, v in scores.items()}):
@@ -307,10 +309,22 @@ async def settle(db: AsyncSession, level: int, week: str) -> None:
             p.fun = fun
             if stars:
                 await rw.award_bonus(db, p, "league", f"league:{week}", stars)
+            if pts > 0:
+                line = f"{pts} điểm" if small else f"hạng {rank}/{len(group)}"
+                notices.append((p, line + (f", nhận {stars} ⭐" if stars else "")))
     try:
         await db.commit()
     except IntegrityError:  # settled at the same time by another request
         await db.rollback()
+        return
+    for p, line in notices:
+        push.notify_family(
+            p.family_id,
+            "🏅 Giải đấu tuần đã có kết quả",
+            f"{p.display_name}: {line}.",
+            kind="league",
+            profile_id=p.id,
+        )
 
 
 def result_out(r: LeagueResult) -> dict:

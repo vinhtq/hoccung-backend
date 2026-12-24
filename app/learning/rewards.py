@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.account import push
 from app.account.security import as_utc
 from app.chat.budget import budget_day
 from app.db.models import Profile, StarEvent
@@ -128,6 +129,13 @@ def goal_check(profile: Profile) -> dict | None:
         return None
     fun["goal"] = {**g, "done_at": datetime.now(UTC).isoformat()}
     profile.fun = fun
+    push.notify_family(
+        profile.family_id,
+        f"🎁 {profile.display_name} đã đạt mục tiêu!",
+        f"Đủ {g['target']} sao cho “{g['title']}”. Phụ huynh trao thưởng cho con nhé.",
+        kind="goal",
+        profile_id=profile.id,
+    )
     return goal_out(profile)
 
 

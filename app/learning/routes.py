@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.account import push
 from app.account.security import as_utc, current_profile, current_session
 from app.chat.budget import budget_day
 from app.chat.routes import conversation_out
@@ -529,6 +530,13 @@ async def _challenge_check(
         return None
     hw.challenge_done_at = datetime.now(UTC)
     reward = await rw.award_bonus(db, profile, "challenge", f"challenge:{hw.id}", CHALLENGE_STARS)
+    push.notify_family(
+        profile.family_id,
+        f"🏆 {profile.display_name} đã xong thử thách",
+        f"“{hw.challenge}”, phiếu “{hw.title}”.",
+        kind="challenge",
+        profile_id=profile.id,
+    )
     return {"challenge": hw.challenge, "title": hw.title, "reward": reward}
 
 

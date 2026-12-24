@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     # Public URL of the API, for the one-click "turn off the weekly email" link.
     api_url: str = "http://localhost:8000"
 
+    # Push notifications through Firebase Cloud Messaging (app/account/push.py): the service account
+    # JSON file from Firebase (Project settings → Service accounts). Without it nothing is sent.
+    fcm_credentials: Path | None = None
+
     # The hoccung-content checkout (skill graphs, later the question bank and sources).
     content_dir: Path = Path(__file__).resolve().parents[2] / "hoccung-content"
 

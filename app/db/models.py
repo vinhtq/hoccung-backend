@@ -420,3 +420,18 @@ class SpeechAudio(Base):
     seconds: Mapped[float] = mapped_column(Float)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
     last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class PushDevice(Base):
+    """A phone or tablet that gets push notifications (app/account/push.py), for the family whose
+    account is signed in on it. The FCM token is replaced when the app sends a new one."""
+
+    __tablename__ = "push_devices"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    family_id: Mapped[str] = mapped_column(ForeignKey("families.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    token: Mapped[str] = mapped_column(String(512), unique=True)
+    platform: Mapped[str] = mapped_column(String(16))  # ios | android
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
