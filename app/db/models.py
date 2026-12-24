@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     false,
+    true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -64,6 +65,11 @@ class User(Base):
     # scrypt hash (app/account/security.py); None for accounts that only use email links.
     password_hash: Mapped[str | None] = mapped_column(String(200))
     family_id: Mapped[str] = mapped_column(ForeignKey("families.id"))
+    # The Sunday email about the children's week (app/learning/weekly_mail.py): on unless the parent
+    # turns it off; mail_token signs the one-click "turn off" link; the last week sent.
+    weekly_email: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    mail_token: Mapped[str | None] = mapped_column(String(32))
+    weekly_sent: Mapped[str | None] = mapped_column(String(10))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
     family: Mapped[Family] = relationship(back_populates="users")
@@ -381,6 +387,26 @@ class LeagueResult(Base):
     # rank: places in a group with enough learners; self: a small group, against the learner's last week
     mode: Mapped[str] = mapped_column(String(8), default="rank", server_default="rank")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class Mistake(Base):
+    """Sổ tay lỗi sai (app/learning/habits.py): a skill the learner got wrong on a first try. One open
+    entry per skill; right twice in a row (on first tries, from ready_at on) fixes it."""
+
+    __tablename__ = "mistakes"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    skill: Mapped[str] = mapped_column(String(48))
+    subject: Mapped[str] = mapped_column(String(16))
+    # The questions that went wrong (newest last, at most 3)
+    items: Mapped[list] = mapped_column(JSON, default=list)
+    times: Mapped[int] = mapped_column(Integer, default=1)
+    streak: Mapped[int] = mapped_column(Integer, default=0)
+    # A day later: the learner tries again once the solution is no longer fresh.
+    ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    fixed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class SpeechAudio(Base):

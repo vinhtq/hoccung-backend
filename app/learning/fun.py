@@ -184,6 +184,9 @@ def exam_for(profile: Profile, now: datetime | None = None) -> dict | None:
 
 
 async def today_out(db: AsyncSession, profile: Profile) -> dict:
+    from app.learning import habits
+    from app.learning.exam import exam_grade
+
     day = budget_day()
     days = await active_days(db, profile)
     today = days.get(day, {"correct": 0, "answers": 0, "chat": 0, "game": False})
@@ -227,6 +230,12 @@ async def today_out(db: AsyncSession, profile: Profile) -> dict:
         "best": (profile.fun or {}).get("best", {}),
         "exam": exam_for(profile),
         "interests": interests_of(profile),
+        "review": await habits.review_out(db, profile),
+        "mistakes": await habits.mistake_counts(db, profile),
+        "goal": rw.goal_out(profile),
+        "wear": rw.wear_out(profile),
+        "balance": rw.balance(profile),
+        "exam_plan": exam_grade(profile) is not None,
     }
 
 
@@ -504,6 +513,17 @@ async def finish_run(
     ).all()
     solved = {a.item_id for a in attempts if a.correct}
     reward = None
+    if run["kind"] in ("review", "mistakes", "mock"):
+        from app.learning import exam, habits
+
+        finish = {
+            "review": habits.finish_review,
+            "mistakes": habits.finish_mistakes,
+            "mock": exam.finish_mock,
+        }
+        out = await finish[run["kind"]](db, profile, run, solved, attempts)
+        await db.commit()
+        return out
     if run["kind"] == "speed":
         end = started + timedelta(seconds=SPEED_SECONDS + SPEED_GRACE_SECONDS)
         score = len(

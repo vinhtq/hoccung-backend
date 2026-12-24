@@ -30,6 +30,7 @@ from app.db.models import (
     Family,
     Item,
     Mastery,
+    Mistake,
     Profile,
     User,
 )
@@ -396,6 +397,13 @@ async def answer_item(
     if result["correct"] and len(previous) < rw.MAX_TRIES_FOR_STAR:
         source = "homework" if homework_id else "practice"
         reward = await rw.award_star(db, profile, source, f"item:{item.id}")
+    mistake = None
+    if first_try:
+        from app.learning.habits import note_attempt
+
+        mistake = await note_attempt(db, profile, item, attempt)
+        if mistake and mistake.get("reward"):
+            reward = mistake["reward"]
     challenge = await _challenge_check(db, profile, homework_id, attempt) if homework_id else None
     if challenge and challenge.get("reward"):
         reward = challenge["reward"]
@@ -413,6 +421,7 @@ async def answer_item(
         "mastery": mastery_out(item.skill, m),
         "reward": reward,
         "challenge_done": challenge,
+        "mistake": mistake,
     }
     if state["reveal"]:
         out["solution"] = solution(item)
@@ -1272,7 +1281,17 @@ async def child_report(
         "weak": weak[:5],
         "next_steps": _progress(rows, profile, subject)["next_steps"],
         "homework": {k: hw_status[k] for k in ("open", "overdue", "done")},
+        "mistakes": await _mistakes_line(db, profile, since),
     }
+
+
+async def _mistakes_line(db: AsyncSession, profile: Profile, since: datetime) -> dict:
+    from app.learning.habits import mistake_counts
+
+    fixed = await db.scalar(
+        select(func.count()).where(Mistake.profile_id == profile.id, Mistake.fixed_at >= since)
+    )
+    return await mistake_counts(db, profile) | {"fixed": int(fixed or 0)}
 
 
 @router.get("/parent/challenges")
@@ -1297,8 +1316,11 @@ async def parent_challenges(
         .order_by(Assignment.challenge_done_at.desc())
         .limit(20)
     )
-    return [
+    from app.learning.habits import goal_notice
+
+    out = [
         {
+            "kind": "challenge",
             "id": hw.id,
             "profile_id": hw.profile_id,
             "name": name,
@@ -1308,6 +1330,12 @@ async def parent_challenges(
         }
         for hw, name in rows.all()
     ]
+    # Parents' goals the children reached (the parent marks the reward given).
+    kids = await db.scalars(
+        select(Profile).where(Profile.family_id == session.user.family_id, Profile.deleted_at.is_(None))
+    )
+    goals = [n for p in kids if (n := goal_notice(p))]
+    return sorted(goals + out, key=lambda n: n["done_at"], reverse=True)
 
 
 @router.post("/parent/challenges/{homework_id}/seen")

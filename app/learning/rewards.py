@@ -59,6 +59,77 @@ STICKERS: list[tuple[str, str, str]] = [
 ]
 _BY_ID = {s[0]: s for s in STICKERS}
 
+# Cửa hàng sao: things for the mascot, bought with stars (the stars stay counted for stickers, the league
+# and parents' goals; only the balance goes down). id, slot, emoji, name, price. Emoji again: no image
+# files, the same on iPad and the web. New items go at the end (stored by id).
+SHOP: list[tuple[str, str, str, str, int]] = [
+    ("no_hong", "hat", "🎀", "Nơ hồng", 15),
+    ("mu_luoi_trai", "hat", "🧢", "Mũ lưỡi trai", 20),
+    ("vuong_mien", "hat", "👑", "Vương miện", 60),
+    ("mu_tot_nghiep", "hat", "🎓", "Mũ tốt nghiệp", 40),
+    ("mu_phu_thuy", "hat", "🧙", "Mũ phù thuỷ", 50),
+    ("hoa_cai_dau", "hat", "🌸", "Hoa cài đầu", 15),
+    ("kinh_ram", "glasses", "🕶️", "Kính râm", 25),
+    ("kinh_tron", "glasses", "👓", "Kính tròn", 20),
+    ("cun_con", "pet", "🐶", "Bạn cún", 35),
+    ("meo_con", "pet", "🐱", "Bạn mèo", 35),
+    ("ga_con", "pet", "🐥", "Bạn gà con", 25),
+    ("khung_long", "pet", "🦖", "Bạn khủng long", 70),
+    ("rong_con", "pet", "🐉", "Bạn rồng", 100),
+    ("bong_bay", "thing", "🎈", "Bóng bay", 10),
+    ("dieu", "thing", "🪁", "Diều", 20),
+    ("ten_lua", "thing", "🚀", "Tên lửa", 45),
+    ("nen_troi", "bg", "☁️", "Nền bầu trời", 30),
+    ("nen_bien", "bg", "🌊", "Nền biển xanh", 30),
+    ("nen_rung", "bg", "🌳", "Nền rừng cây", 30),
+    ("nen_vu_tru", "bg", "🌌", "Nền vũ trụ", 80),
+]
+SLOTS = ("hat", "glasses", "pet", "thing", "bg")
+_SHOP = {i[0]: i for i in SHOP}
+GOAL_MIN, GOAL_MAX = 10, 1000
+
+
+def shop_item(item_id: str) -> dict:
+    iid, slot, emoji, name, price = _SHOP[item_id]
+    return {"id": iid, "slot": slot, "emoji": emoji, "name": name, "price": price}
+
+
+def balance(profile: Profile) -> int:
+    return (profile.stars or 0) - int((profile.fun or {}).get("spent", 0))
+
+
+def wear_out(profile: Profile) -> dict:
+    """slot → the item the mascot wears (only items still in the shop)."""
+    wear = (profile.fun or {}).get("wear", {})
+    return {slot: shop_item(wear[slot]) for slot in SLOTS if wear.get(slot) in _SHOP}
+
+
+def goal_out(profile: Profile) -> dict | None:
+    """The parent's goal ("Đủ 150 ⭐ → đi công viên"): stars earned since it was set, out of target."""
+    g = (profile.fun or {}).get("goal")
+    if not g:
+        return None
+    have = min(g["target"], (profile.stars or 0) - g["start"])
+    return {
+        "id": g["id"],
+        "title": g["title"],
+        "target": g["target"],
+        "have": max(0, have),
+        "created_at": g["created"],
+        "done_at": g.get("done_at"),
+    }
+
+
+def goal_check(profile: Profile) -> dict | None:
+    """Marks the goal reached when the stars are there; the goal to celebrate, once."""
+    fun = dict(profile.fun or {})
+    g = fun.get("goal")
+    if not g or g.get("done_at") or (profile.stars or 0) - g["start"] < g["target"]:
+        return None
+    fun["goal"] = {**g, "done_at": datetime.now(UTC).isoformat()}
+    profile.fun = fun
+    return goal_out(profile)
+
 
 def fun_on(profile: Profile) -> bool:
     if profile.fun_effects is not None:
@@ -83,6 +154,9 @@ def album_out(profile: Profile) -> dict:
         "next_sticker_in": next_sticker_in(profile.stars or 0),
         "stars_per_sticker": STARS_PER_STICKER,
         "stickers": [{**sticker_out(sid), "count": int(owned.get(sid, 0))} for sid, _, _ in STICKERS],
+        "balance": balance(profile),
+        "wear": wear_out(profile),
+        "goal": goal_out(profile),
     }
 
 
@@ -121,8 +195,10 @@ def give_stars(profile: Profile, n: int) -> dict:
     return {
         "added": n,
         "stars": profile.stars,
+        "balance": balance(profile),
         "next_sticker_in": next_sticker_in(profile.stars),
         "sticker": sticker,
+        "goal_done": goal_check(profile),
         "fun": fun_on(profile),
     }
 

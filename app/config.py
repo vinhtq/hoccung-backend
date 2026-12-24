@@ -61,6 +61,16 @@ class Settings(BaseSettings):
     daily_speech_reads: int = 60
     trial_daily_speech_reads: int = 30
 
+    # Email (app/account/mailer.py). Without smtp_host nothing is sent (the message is logged).
+    smtp_host: str | None = None
+    smtp_port: int = 587  # 587 STARTTLS, 465 SSL
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    mail_from: str = "hello@hoccung.com"
+    mail_from_name: str = "Học cùng"
+    # Public URL of the API, for the one-click "turn off the weekly email" link.
+    api_url: str = "http://localhost:8000"
+
     # The hoccung-content checkout (skill graphs, later the question bank and sources).
     content_dir: Path = Path(__file__).resolve().parents[2] / "hoccung-content"
 
