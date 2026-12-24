@@ -104,18 +104,36 @@ async def award_star(db: AsyncSession, profile: Profile, source: str, ref: str) 
     if seen is not None or await _stars_today(db, profile.id) >= DAILY_CAP:
         return None
     db.add(StarEvent(profile_id=profile.id, source=source, ref=ref))
-    profile.stars = (profile.stars or 0) + 1
+    return give_stars(profile, 1)
+
+
+def give_stars(profile: Profile, n: int) -> dict:
+    """Adds n stars to the profile and the stickers they complete; the reward to send to the app."""
     sticker = None
-    if profile.stars % STARS_PER_STICKER == 0:
-        sid = STICKERS[(profile.stars // STARS_PER_STICKER - 1) % len(STICKERS)][0]
-        owned = dict(profile.stickers or {})
-        owned[sid] = int(owned.get(sid, 0)) + 1
-        profile.stickers = owned  # a new dict, so the JSON column is saved
-        sticker = sticker_out(sid)
+    owned = dict(profile.stickers or {})
+    for _ in range(n):
+        profile.stars = (profile.stars or 0) + 1
+        if profile.stars % STARS_PER_STICKER == 0:
+            sid = STICKERS[(profile.stars // STARS_PER_STICKER - 1) % len(STICKERS)][0]
+            owned[sid] = int(owned.get(sid, 0)) + 1
+            sticker = sticker_out(sid)
+    profile.stickers = owned  # a new dict, so the JSON column is saved
     return {
-        "added": 1,
+        "added": n,
         "stars": profile.stars,
         "next_sticker_in": next_sticker_in(profile.stars),
         "sticker": sticker,
         "fun": fun_on(profile),
     }
+
+
+async def award_bonus(db: AsyncSession, profile: Profile, source: str, ref: str, n: int) -> dict | None:
+    """A bonus (a chest, a boss, a challenge): n stars once per ref, not counted in the daily cap's
+    guessing rule (the ref makes it one-off). Not committed."""
+    seen = await db.scalar(
+        select(StarEvent.id).where(StarEvent.profile_id == profile.id, StarEvent.ref == ref)
+    )
+    if seen is not None:
+        return None
+    db.add(StarEvent(profile_id=profile.id, source=source, ref=ref))
+    return give_stars(profile, n)

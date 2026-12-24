@@ -31,6 +31,7 @@ from app.db.models import (
     Item,
     Mastery,
     Profile,
+    User,
 )
 from app.db.session import get_db
 from app.learning import books as bk
@@ -81,8 +82,9 @@ async def parent_profile(
 def book_for(profile: Profile, subject: str) -> bk.Position | None:
     """Where the learner's class is in its textbook for this subject (None: no book data)."""
     grade = learner_grade(profile.grade, profile.birth_year)
-    offset = int((profile.study_offset or {}).get(subject, 0))
-    return bk.position(subject, profile.book_series, grade, offset)
+    offsets = profile.study_offset or {}
+    offset = int(offsets.get(subject, 0))
+    return bk.position(subject, profile.book_series, grade, offset, picked=offsets.get(f"{subject}@chapter"))
 
 
 async def mastery_rows(db: AsyncSession, profile_id: str) -> dict[str, Mastery]:
@@ -394,6 +396,9 @@ async def answer_item(
     if result["correct"] and len(previous) < rw.MAX_TRIES_FOR_STAR:
         source = "homework" if homework_id else "practice"
         reward = await rw.award_star(db, profile, source, f"item:{item.id}")
+    challenge = await _challenge_check(db, profile, homework_id, attempt) if homework_id else None
+    if challenge and challenge.get("reward"):
+        reward = challenge["reward"]
     await db.commit()
 
     state = item_states([*previous, attempt], homework=homework_id is not None)[item.id]
@@ -407,6 +412,7 @@ async def answer_item(
         "done": state["done"],
         "mastery": mastery_out(item.skill, m),
         "reward": reward,
+        "challenge_done": challenge,
     }
     if state["reveal"]:
         out["solution"] = solution(item)
@@ -468,6 +474,8 @@ class HomeworkIn(BaseModel):
     difficulty: Difficulty = "auto"
     due_in_days: int = Field(default=7, ge=1, le=30)
     title: str | None = Field(default=None, max_length=120)
+    # A parent's challenge: what the learner gets for finishing (only from a parent).
+    challenge: str | None = Field(default=None, max_length=120)
 
 
 def topic_picks(topics: list[Skill], count: int) -> list[Pick]:
@@ -491,6 +499,28 @@ def worksheet_levels(picks: list[Pick], difficulty: str) -> list[int] | None:
         levels.append(1 + (3 * i) // n if n > 1 else 2)
         seen[p.skill.code] += 1
     return levels
+
+
+CHALLENGE_STARS = 3
+
+
+async def _challenge_check(
+    db: AsyncSession, profile: Profile, homework_id: str, attempt: Attempt
+) -> dict | None:
+    """A parent's challenge set finished with this answer: mark it (the parent sees it) and give the
+    bonus stars. Returns {"challenge", "reward"} the first time, else None."""
+    hw = await db.scalar(
+        select(Assignment).where(Assignment.id == homework_id).options(selectinload(Assignment.items))
+    )
+    if hw is None or not hw.challenge or hw.challenge_done_at is not None:
+        return None
+    await db.flush()
+    attempts = (await db.scalars(select(Attempt).where(Attempt.assignment_id == hw.id))).all()
+    if homework_summary(hw, list(attempts))["status"] != "done":
+        return None
+    hw.challenge_done_at = datetime.now(UTC)
+    reward = await rw.award_bonus(db, profile, "challenge", f"challenge:{hw.id}", CHALLENGE_STARS)
+    return {"challenge": hw.challenge, "title": hw.title, "reward": reward}
 
 
 async def _create_homework(
@@ -529,6 +559,7 @@ async def _create_homework(
         created_by=created_by,
         created_by_user_id=user_id,
         due_at=now + timedelta(days=body.due_in_days),
+        challenge=(body.challenge or "").strip() or None if created_by == "parent" else None,
     )
     db.add(hw)
     await db.flush()
@@ -555,6 +586,8 @@ def homework_summary(hw: Assignment, attempts: list[Attempt]) -> dict:
         "done": done,
         "solved": solved,
         "status": status,
+        "challenge": hw.challenge,
+        "challenge_done": hw.challenge_done_at is not None,
     }
 
 
@@ -864,6 +897,17 @@ async def opening_text(db: AsyncSession, profile: Profile, subject: str) -> str 
     except Exception:  # no generator, a slow worker: the opener still works without a question
         question = None
     others = [p["label"] for p in picks[1:3]]
+    goal = json.dumps({"title": skill.name[:40], "steps": 3, "done": 0}, ensure_ascii=False)
+    if subject in ("math", "physics", "chemistry") and not (subject == "math" and grade <= 5):
+        # Problem first (system prompt, "Teaching a topic"): the AI opens with a real-life
+        # situation when the learner is ready; a plain drill question only if they ask for one.
+        text += (
+            "\n\nKế hoạch của mình: **1.** một tình huống thực tế để bạn đoán thử, **2.** cùng giải, "
+            "**3.** bạn tự làm một bài. Mình bắt đầu nhé?"
+        )
+        suggest = ["Bắt đầu thôi!", "Cho mình bài tập luôn", *(others[:1] or ["Mình muốn hỏi bài khác"])]
+        quoted = ", ".join(json.dumps(x, ensure_ascii=False) for x in suggest)
+        return f"{text}\n\n```goal\n{goal}\n```\n\n```suggest\n[{quoted}]\n```"
     if question and options:
         text += f"\n\nCâu đầu tiên: {question}"
         suggest = [*options, "Gợi ý cho mình"][:4]
@@ -874,7 +918,7 @@ async def opening_text(db: AsyncSession, profile: Profile, subject: str) -> str 
         text += " Bắt đầu luôn chứ?"
         suggest = ["Bắt đầu thôi!", *others[:1], "Mình muốn hỏi bài khác"]
     quoted = ", ".join(json.dumps(s, ensure_ascii=False) for s in suggest[:4])
-    return f"{text}\n\n```suggest\n[{quoted}]\n```"
+    return f"{text}\n\n```goal\n{goal}\n```\n\n```suggest\n[{quoted}]\n```"
 
 
 # ---------------------------------------------------------------- textbook chapters
@@ -884,7 +928,7 @@ def chapters_out(profile: Profile, subject: str, rows: dict[str, Mastery]) -> di
     """The learner's textbook for this subject and grade, chapter by chapter, with the chapter
     and lesson the class is on now (calendar week, moved by what the learner or parent picked)."""
     grade = learner_grade(profile.grade, profile.birth_year)
-    series = profile.book_series if profile.book_series in bk.SERIES else bk.DEFAULT_SERIES
+    series = bk.series_used(profile.book_series)
     pos = book_for(profile, subject)
     out = {
         "subject": subject,
@@ -906,7 +950,13 @@ def chapters_out(profile: Profile, subject: str, rows: dict[str, Mastery]) -> di
         out["current"] = {"chapter": pos.chapter.code, "lesson": pos.lesson.n}
     for c in pos.chapters:
         first, last = c.weeks
-        status = "done" if last < pos.week else "upcoming" if first > pos.week else "current"
+        if pos.chapter is not None:
+            # By book order from the chapter the class is on: neighbouring chapters can share a week.
+            here = pos.chapters.index(pos.chapter)
+            at = pos.chapters.index(c)
+            status = "done" if at < here else "current" if at == here else "upcoming"
+        else:
+            status = "done" if last < pos.week else "upcoming" if first > pos.week else "current"
         out["chapters"].append(
             {
                 "code": c.code,
@@ -948,10 +998,12 @@ async def _set_position(db: AsyncSession, profile: Profile, body: PositionIn) ->
     offsets = dict(profile.study_offset or {})
     if body.chapter is None:
         offsets.pop(subject, None)
+        offsets.pop(f"{subject}@chapter", None)
     else:
         grade = learner_grade(profile.grade, profile.birth_year)
         try:
             offsets[subject] = bk.offset_for(subject, profile.book_series, grade, body.chapter)
+            offsets[f"{subject}@chapter"] = body.chapter
         except KeyError as e:
             raise HTTPException(404, "chapter_not_found") from e
     profile.study_offset = offsets
@@ -1221,6 +1273,86 @@ async def child_report(
         "next_steps": _progress(rows, profile, subject)["next_steps"],
         "homework": {k: hw_status[k] for k in ("open", "overdue", "done")},
     }
+
+
+@router.get("/parent/challenges")
+async def parent_challenges(
+    session: AuthSession = Depends(current_session), db: AsyncSession = Depends(get_db)
+) -> list[dict]:
+    """Challenges the parent's children finished that the parent hasn't seen yet (the parent page
+    shows them as a notice), newest first."""
+    if session.profile_id:
+        raise HTTPException(403, "parent_area_only")
+    rows = await db.execute(
+        select(Assignment, Profile.display_name)
+        .join(Profile, Profile.id == Assignment.profile_id)
+        .join(User, User.family_id == Profile.family_id)
+        .where(
+            User.id == session.user_id,
+            Profile.deleted_at.is_(None),
+            Assignment.deleted_at.is_(None),
+            Assignment.challenge_done_at.is_not(None),
+            Assignment.challenge_seen_at.is_(None),
+        )
+        .order_by(Assignment.challenge_done_at.desc())
+        .limit(20)
+    )
+    return [
+        {
+            "id": hw.id,
+            "profile_id": hw.profile_id,
+            "name": name,
+            "title": hw.title,
+            "challenge": hw.challenge,
+            "done_at": as_utc(hw.challenge_done_at).isoformat(),
+        }
+        for hw, name in rows.all()
+    ]
+
+
+@router.post("/parent/challenges/{homework_id}/seen")
+async def parent_challenge_seen(
+    homework_id: str, session: AuthSession = Depends(current_session), db: AsyncSession = Depends(get_db)
+) -> dict:
+    if session.profile_id:
+        raise HTTPException(403, "parent_area_only")
+    hw = await db.scalar(
+        select(Assignment)
+        .join(Profile, Profile.id == Assignment.profile_id)
+        .join(User, User.family_id == Profile.family_id)
+        .where(Assignment.id == homework_id, User.id == session.user_id)
+    )
+    if hw is None:
+        raise HTTPException(404, "homework_not_found")
+    hw.challenge_seen_at = datetime.now(UTC)
+    await db.commit()
+    return {"ok": True}
+
+
+class InterestsIn(BaseModel):
+    interests: list[Annotated[str, Field(max_length=24)]] = Field(default_factory=list, max_length=8)
+
+
+@router.get("/parent/profiles/{profile_id}/interests")
+async def child_interests(profile: Profile = Depends(parent_profile)) -> dict:
+    from app.learning import fun
+
+    return {
+        "all": [{"id": i, "emoji": e, "name": n} for i, e, n in fun.INTERESTS],
+        "mine": fun.interests_of(profile),
+        "max": fun.MAX_INTERESTS,
+    }
+
+
+@router.put("/parent/profiles/{profile_id}/interests")
+async def put_child_interests(
+    body: InterestsIn, profile: Profile = Depends(parent_profile), db: AsyncSession = Depends(get_db)
+) -> dict:
+    from app.learning import fun
+
+    mine = fun.set_interests(profile, body.interests)
+    await db.commit()
+    return {"mine": mine}
 
 
 @router.get("/rewards")

@@ -102,6 +102,8 @@ def profile_out(p: Profile) -> dict:
         # Stars, confetti and stickers (app/learning/rewards.py): on for lớp 1–5 unless a parent changed it.
         "fun_effects": fun_on(p),
         "stars": p.stars or 0,
+        # Giải đấu tuần: a parent turns it on (app/learning/league.py).
+        "league_on": bool(p.league_on),
     }
 
 

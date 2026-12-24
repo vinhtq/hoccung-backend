@@ -53,6 +53,14 @@ class Settings(BaseSettings):
     trial_daily_sheet_pages: int = 6
     timezone: str = "Asia/Ho_Chi_Minh"
 
+    # Read aloud with the server voice (chosen by the user 23/12/2026, app.learning.speech). Cached
+    # audio is free; new audio counts against a daily cap, then the app uses the device voice.
+    speech_model: str = "gpt-4o-mini-tts"
+    speech_voice: str = "marin"
+    speech_speed: float = 1.05
+    daily_speech_reads: int = 60
+    trial_daily_speech_reads: int = 30
+
     # The hoccung-content checkout (skill graphs, later the question bank and sources).
     content_dir: Path = Path(__file__).resolve().parents[2] / "hoccung-content"
 

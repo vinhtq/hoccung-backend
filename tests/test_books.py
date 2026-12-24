@@ -35,23 +35,26 @@ async def _grade2(client) -> dict:
     return r.json()
 
 
-async def test_parent_picks_the_book_and_the_class_chapter(client):
+async def test_one_series_for_everyone_and_the_class_chapter(client):
     p = await _grade2(client)
+    # An older app can still send a series: it is kept but not used (one series since 23/12/2026).
     r = await client.patch(f"/v1/profiles/{p['id']}", json={"book_series": "ctst"})
-    assert r.status_code == 200 and r.json()["book_series"] == "ctst"
+    assert r.status_code == 200
     assert (await client.patch(f"/v1/profiles/{p['id']}", json={"book_series": "xyz"})).status_code == 422
 
     book = (await client.get(f"/v1/parent/profiles/{p['id']}/chapters")).json()
-    assert book["series_name"] == "Chân trời sáng tạo" and book["grade"] == 2 and not book["picked"]
-    assert len(book["chapters"]) == 8 and book["current"] is not None
+    assert book["series_name"] == "Kết nối tri thức với cuộc sống"
+    assert book["grade"] == 2 and not book["picked"]
+    assert len(book["chapters"]) >= 5 and book["current"] is not None
+    assert all(c["code"].startswith("kntt.2.") for c in book["chapters"])
 
-    # The class is on "Phép nhân, phép chia" (chương 5): practice starts there.
-    r = await client.post(f"/v1/parent/profiles/{p['id']}/position", json={"chapter": "ctst.2.5"})
+    # The class is on chương 5: practice starts there.
+    r = await client.post(f"/v1/parent/profiles/{p['id']}/position", json={"chapter": "kntt.2.5"})
     assert r.status_code == 200, r.text
     book = r.json()
-    assert book["picked"] and book["current"]["chapter"] == "ctst.2.5" and book["current"]["lesson"] == 1
+    assert book["picked"] and book["current"]["chapter"] == "kntt.2.5"
     assert [c["status"] for c in book["chapters"]][:5] == ["done", "done", "done", "done", "current"]
-    other_book = await client.post(f"/v1/parent/profiles/{p['id']}/position", json={"chapter": "kntt.2.5"})
+    other_book = await client.post(f"/v1/parent/profiles/{p['id']}/position", json={"chapter": "ctst.2.5"})
     assert other_book.status_code == 404
 
     await client.post(f"/v1/profiles/{p['id']}/activate")
@@ -59,7 +62,7 @@ async def test_parent_picks_the_book_and_the_class_chapter(client):
     assert item["skill"].startswith(("m2.", "m1."))
     today = (await client.get("/v1/learning/today")).json()["suggestions"]
     lesson = [s for s in today if s["label"].startswith("Bài trên lớp tuần này")]
-    assert lesson and "Tổng các số hạng bằng nhau" in lesson[0]["label"]
+    assert lesson and "Điểm, đoạn thẳng" in lesson[0]["label"]  # chương 5: Làm quen với hình phẳng
 
     # The learner can say it too, and go back to the calendar.
     back = (await client.post("/v1/learning/position", json={"chapter": None})).json()

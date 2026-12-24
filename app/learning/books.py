@@ -20,6 +20,17 @@ SERIES = {
     "cd": "Cánh diều",
 }
 DEFAULT_SERIES = "kntt"
+# Since 23/12/2026 every learner follows one series, the most used one (the user's decision):
+# profiles no longer ask which series the school uses, and a series stored before is ignored.
+ONE_SERIES = True
+
+
+def series_used(series: str | None) -> str:
+    if ONE_SERIES or series not in SERIES:
+        return DEFAULT_SERIES
+    return series
+
+
 WEEKS = 35  # 18 in học kì 1, 17 in học kì 2
 TERM1_WEEKS = 18
 
@@ -149,7 +160,7 @@ def load_series(subject: str, series: str) -> dict[int, list[Chapter]]:
 
 
 def chapters_for(subject: str, series: str, grade: int) -> list[Chapter]:
-    return load_series(subject, series if series in SERIES else DEFAULT_SERIES).get(grade, [])
+    return load_series(subject, series_used(series)).get(grade, [])
 
 
 @dataclass
@@ -176,10 +187,17 @@ class Position:
 
 
 def position(
-    subject: str, series: str | None, grade: int, offset: int = 0, now: datetime | None = None
+    subject: str,
+    series: str | None,
+    grade: int,
+    offset: int = 0,
+    now: datetime | None = None,
+    picked: str | None = None,
 ) -> Position | None:
-    """None when there is no book for this subject and grade (selection then goes by semester)."""
-    series = series if series in SERIES else DEFAULT_SERIES
+    """None when there is no book for this subject and grade (selection then goes by semester).
+    `picked`: the chapter the learner or a parent said the class is on; when its first lesson
+    starts the same week as the last lesson of the chapter before, it wins the tie."""
+    series = series_used(series)
     chapters = chapters_for(subject, series, grade)
     if not chapters:
         return None
@@ -193,8 +211,11 @@ def position(
             if ls.weeks[0] <= week:
                 for code in ls.skills:
                     taught[code] = ls.index
-                # Several lessons can start in the same week: show the first of them.
-                if lesson is None or ls.weeks[0] > lesson.weeks[0]:
+                # Several lessons can start in the same week: show the first of them, unless a
+                # later one opens the picked chapter.
+                later = lesson is None or ls.weeks[0] > lesson.weeks[0]
+                tie = lesson is not None and ls.weeks[0] == lesson.weeks[0]
+                if later or (tie and c.code == picked and chapter.code != picked):
                     lesson, chapter = ls, c
     return Position(series, grade, week, chapters, lesson, chapter, taught, mapped)
 

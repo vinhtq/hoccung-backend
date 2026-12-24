@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.db.models import Assignment, AuthSession, ClientError, Conversation, Item, Message, Profile
 from app.db.session import get_db, sessionmaker
 from app.learning import books as bk
+from app.learning.fun import interests_of as fun_interests
 from app.learning.rewards import award_star
 from app.learning.select import current_term, learner_grade, taught
 from app.learning.skills import READY_SUBJECTS, find_skill, get_graph
@@ -94,8 +95,14 @@ def profile_block(p: Profile, subject: str, mode: str) -> str:
         f"mode: {mode}",
         "homework_full_solution: not_allowed",
     ]
+    likes = [i["name"] for i in fun_interests(p)]
+    if likes:
+        lines.append("interests (use them in examples and word problems): " + ", ".join(likes))
     grade = learner_grade(p.grade, p.birth_year)
-    pos = bk.position(subject, p.book_series, grade, int((p.study_offset or {}).get(subject, 0)))
+    offsets = p.study_offset or {}
+    pos = bk.position(
+        subject, p.book_series, grade, int(offsets.get(subject, 0)), picked=offsets.get(f"{subject}@chapter")
+    )
     if pos is not None and pos.chapter and pos.lesson:
         lines.append(f"textbook: {bk.SERIES[pos.series]}")
         lines.append(

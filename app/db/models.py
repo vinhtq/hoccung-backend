@@ -14,6 +14,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -91,6 +92,11 @@ class Profile(Base):
     stars: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     stickers: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     fun_effects: Mapped[bool | None] = mapped_column(Boolean)
+    # Games and interests (app/learning/fun.py): {"interests": [...], "best": {game: score},
+    # "bosses": [stage codes won], "runs": {run id: {...}}}.
+    fun: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    # Giải đấu tuần (app/learning/league.py): only when a parent turns it on.
+    league_on: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     # Deleted by a parent: hidden everywhere, its learning data kept (soft delete).
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -207,6 +213,11 @@ class Assignment(Base):
     created_by: Mapped[str] = mapped_column(String(8), default="learner")
     created_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # A parent's challenge: what the learner gets for finishing the set ("Cuối tuần đi công viên").
+    # When the set is finished: done_at is set and the parent sees it until seen_at.
+    challenge: Mapped[str | None] = mapped_column(String(120))
+    challenge_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    challenge_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     # Deleted by the learner or a parent: hidden from every list, its attempts kept (soft delete).
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -284,6 +295,8 @@ class DailyUsage(Base):
     # their own daily caps (app.learning.handwriting).
     ink_reads: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     sheet_pages: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Messages read aloud by the server voice (cached audio is free and not counted).
+    speech_reads: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
 
 
@@ -347,3 +360,37 @@ class StarEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
     __table_args__ = (UniqueConstraint("profile_id", "ref", name="uq_star_events_profile_ref"),)
+
+
+class LeagueResult(Base):
+    """A learner's place in a finished week of the Giải đấu tuần (written once, when the week closes)."""
+
+    __tablename__ = "league_results"
+    __table_args__ = (UniqueConstraint("profile_id", "week"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    profile_id: Mapped[str] = mapped_column(ForeignKey("profiles.id"), index=True)
+    week: Mapped[str] = mapped_column(String(10), index=True)  # 2026-W52
+    grade: Mapped[int] = mapped_column(Integer)
+    rank: Mapped[int] = mapped_column(Integer)
+    size: Mapped[int] = mapped_column(Integer)
+    points: Mapped[int] = mapped_column(Integer)
+    tier_before: Mapped[int] = mapped_column(Integer)
+    tier_after: Mapped[int] = mapped_column(Integer)
+    stars: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # rank: places in a group with enough learners; self: a small group, against the learner's last week
+    mode: Mapped[str] = mapped_column(String(8), default="rank", server_default="rank")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class SpeechAudio(Base):
+    """A message read aloud by the server voice (app.learning.speech), kept so reading the same
+    text again plays at once, sounds the same and costs nothing. key = sha256 of voice + parts."""
+
+    __tablename__ = "speech_audio"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    audio: Mapped[bytes] = mapped_column(LargeBinary)  # MP3, mono
+    seconds: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
