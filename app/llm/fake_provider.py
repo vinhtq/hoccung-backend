@@ -45,7 +45,7 @@ class FakeProvider:
             return
         if previous_response_id and tool_outputs:
             result = tool_outputs[0].output
-            text = f"Mình đã kiểm tra bằng SymPy: {result}. Bạn thử giải thích lại bước cuối cho mình nhé?"
+            text = f"Mình đã kiểm tra: {result}. Bạn thử giải thích lại bước cuối cho mình nhé?"
             expr = self._pending.pop(previous_response_id, None)
             if expr:
                 visual = json.dumps({"type": "graph", "expr": expr, "x_range": [-2, 8]})

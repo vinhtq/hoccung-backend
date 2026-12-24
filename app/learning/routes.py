@@ -926,7 +926,9 @@ async def opening_text(db: AsyncSession, profile: Profile, subject: str) -> str 
         quoted = ", ".join(json.dumps(x, ensure_ascii=False) for x in suggest)
         return f"{text}\n\n```goal\n{goal}\n```\n\n```suggest\n[{quoted}]\n```"
     if question and options:
-        text += f"\n\nCâu đầu tiên: {question}"
+        # The options are in the question too: the buttons alone read as "which word?" with none shown.
+        listed = "\n".join(f"**{chr(65 + i)}.** {o}" for i, o in enumerate(options))
+        text += f"\n\nCâu đầu tiên: {question}\n\n{listed}"
         suggest = [*options, "Gợi ý cho mình"][:4]
     elif question:
         text += f"\n\nCâu đầu tiên: {question}"

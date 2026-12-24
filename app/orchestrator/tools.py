@@ -132,7 +132,7 @@ TOOLS: list[dict] = [
 ]
 
 TOOL_LABELS = {
-    "sympy_tool": "Đang kiểm tra bằng SymPy",
+    "sympy_tool": "Đang kiểm tra phép tính",
     "count_shapes": "Đang đếm hình",
     "shape_figure": "Đang vẽ hình",
     "safety_flag": "Đang báo cho phụ huynh",

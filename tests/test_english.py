@@ -43,6 +43,9 @@ async def test_english_session_opens_with_a_question_and_its_options(client):
     assert text and "Câu đầu tiên:" in text
     buttons = json.loads(re.search(r"```suggest\n(.*)\n```", text).group(1))
     assert buttons[-1] == "Gợi ý cho mình" and 3 <= len(buttons) <= 4  # the options, not one answer
+    question = text.split("```")[0]
+    for i, option in enumerate(buttons[:-1]):  # written in the question too, not only on the buttons
+        assert f"**{chr(65 + i)}.** {option}" in question
 
     async with db_session.sessionmaker()() as db:
         text = await opening_text(db, profile, "math")  # maths options are formulas: no buttons
